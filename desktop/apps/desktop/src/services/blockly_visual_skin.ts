@@ -263,17 +263,44 @@ const prefersReducedMotion = (): boolean => {
 
 type DynamicGlowSkin = 'prism' | 'aurora' | 'ember';
 
+export const DYNAMIC_SKIN_ANIMATION_BLOCK_LIMIT = 240;
+
 const isDynamicGlowSkin = (style: BlocklyVisualStyle): style is DynamicGlowSkin => (
     style === 'prism' || style === 'aurora' || style === 'ember'
 );
 
-const ensureAnimatedStrokeGradient = (
+const ensureAnimatedFlowGradient = (
     svg: SVGSVGElement | null | undefined,
     style: DynamicGlowSkin,
+    kind: 'body' | 'stroke',
+    allowMotion = true,
 ): string | null => {
     if (!svg) return null;
-    const id = `${svgPaintScope(svg)}-${style}-flow-stroke`;
-    if (svg.querySelector(`[id="${id}"]`)) return `url(#${id})`;
+    const id = `${svgPaintScope(svg)}-${style}-flow-${kind}`;
+    const shouldAnimate = allowMotion && !prefersReducedMotion();
+    const existing = svg.querySelector(`[id="${id}"]`) as SVGLinearGradientElement | null;
+    if (existing) {
+        const existingAnim = existing.querySelector('animateTransform');
+        if (shouldAnimate && !existingAnim) {
+            const anim = document.createElementNS(SVG_NAMESPACE, 'animateTransform');
+            anim.setAttribute('attributeName', 'gradientTransform');
+            anim.setAttribute('type', 'translate');
+            anim.setAttribute('from', '0 0');
+            anim.setAttribute('to', kind === 'body' ? '960 0' : '720 0');
+            anim.setAttribute(
+                'dur',
+                kind === 'body'
+                    ? (style === 'aurora' ? '7.2s' : style === 'ember' ? '4.2s' : '5.2s')
+                    : (style === 'aurora' ? '6.2s' : style === 'ember' ? '3.4s' : '4.0s'),
+            );
+            anim.setAttribute('repeatCount', 'indefinite');
+            existing.appendChild(anim);
+        } else if (!shouldAnimate && existingAnim) {
+            existingAnim.remove();
+        }
+        existing.setAttribute('data-ck-animated', shouldAnimate ? 'true' : 'false');
+        return `url(#${id})`;
+    }
 
     const defs = skinDefs(svg);
     const gradient = document.createElementNS(SVG_NAMESPACE, 'linearGradient');
@@ -281,46 +308,77 @@ const ensureAnimatedStrokeGradient = (
     gradient.setAttribute('gradientUnits', 'userSpaceOnUse');
     gradient.setAttribute('x1', '0');
     gradient.setAttribute('y1', '0');
-    gradient.setAttribute('x2', '360');
-    gradient.setAttribute('y2', '120');
+    gradient.setAttribute('x2', kind === 'body' ? '480' : '360');
+    gradient.setAttribute('y2', kind === 'body' ? '240' : '120');
     gradient.setAttribute('spreadMethod', 'reflect');
+    gradient.setAttribute('data-ck-animated', shouldAnimate ? 'true' : 'false');
 
-    const stops: ReadonlyArray<readonly [string, string]> = style === 'prism'
-        ? [
-            ['0%', '#ff3d81'],
-            ['20%', '#ff9e00'],
-            ['40%', '#00f5a0'],
-            ['60%', '#00d2ff'],
-            ['80%', '#a855f7'],
-            ['100%', '#ff3d81'],
-        ]
-        : style === 'aurora'
+    const stops: ReadonlyArray<readonly [string, string]> = kind === 'body'
+        ? (style === 'prism'
             ? [
-                ['0%', '#22d3ee'],
-                ['28%', '#34d399'],
-                ['58%', '#818cf8'],
-                ['82%', '#c084fc'],
-                ['100%', '#22d3ee'],
+                ['0%', '#9d174d'],
+                ['20%', '#9a3412'],
+                ['40%', '#065f46'],
+                ['60%', '#075985'],
+                ['80%', '#5b21b6'],
+                ['100%', '#9d174d'],
             ]
-            : [
-                ['0%', '#fbbf24'],
-                ['28%', '#fb923c'],
-                ['56%', '#f43f5e'],
-                ['82%', '#f97316'],
-                ['100%', '#fbbf24'],
-            ];
+            : style === 'aurora'
+                ? [
+                    ['0%', '#0e4f66'],
+                    ['28%', '#0b5944'],
+                    ['56%', '#2e3b87'],
+                    ['82%', '#5b267d'],
+                    ['100%', '#0e4f66'],
+                ]
+                : [
+                    ['0%', '#7c2d12'],
+                    ['28%', '#9a2415'],
+                    ['56%', '#7f1435'],
+                    ['82%', '#581c45'],
+                    ['100%', '#7c2d12'],
+                ])
+        : (style === 'prism'
+            ? [
+                ['0%', '#ff3d81'],
+                ['20%', '#ff9e00'],
+                ['40%', '#00f5a0'],
+                ['60%', '#00d2ff'],
+                ['80%', '#a855f7'],
+                ['100%', '#ff3d81'],
+            ]
+            : style === 'aurora'
+                ? [
+                    ['0%', '#22d3ee'],
+                    ['28%', '#34d399'],
+                    ['58%', '#818cf8'],
+                    ['82%', '#c084fc'],
+                    ['100%', '#22d3ee'],
+                ]
+                : [
+                    ['0%', '#fbbf24'],
+                    ['28%', '#fb923c'],
+                    ['56%', '#f43f5e'],
+                    ['82%', '#f97316'],
+                    ['100%', '#fbbf24'],
+                ]);
 
     for (const [offset, stopColor] of stops) {
         appendGradientStop(gradient, offset, stopColor);
     }
 
-    if (!prefersReducedMotion()) {
+    if (shouldAnimate) {
         const anim = document.createElementNS(SVG_NAMESPACE, 'animateTransform');
         anim.setAttribute('attributeName', 'gradientTransform');
         anim.setAttribute('type', 'translate');
         anim.setAttribute('from', '0 0');
-        anim.setAttribute('to', '720 0');
-        anim.setAttribute('dur', style === 'aurora' ? '6.5s' : style === 'ember' ? '3.6s' : '4.2s');
+        anim.setAttribute('to', kind === 'body' ? '960 0' : '720 0');
+        anim.setAttribute(
+            'dur',
+            kind === 'body'
+                ? (style === 'aurora' ? '7.2s' : style === 'ember' ? '4.2s' : '5.2s')
+                : (style === 'aurora' ? '6.2s' : style === 'ember' ? '3.4s' : '4.0s'),
+        );
         anim.setAttribute('repeatCount', 'indefinite');
         gradient.appendChild(anim);
     }
@@ -1131,7 +1189,12 @@ const paintFieldSurfaces = (root: Element, style: BlocklyVisualStyle): void => {
     });
 };
 
-const paintRoot = (root: Element, block: BlockLike | undefined, style: BlocklyVisualStyle): boolean => {
+const paintRoot = (
+    root: Element,
+    block: BlockLike | undefined,
+    style: BlocklyVisualStyle,
+    allowMotion = true,
+): boolean => {
     // A block's visual identity must not depend on whether it can be dragged.
     // Read-only previews and locked blocks keep `.blocklyBlock` but deliberately
     // omit `.blocklyDraggable`; they still need the same global skin treatment.
@@ -1156,7 +1219,10 @@ const paintRoot = (root: Element, block: BlockLike | undefined, style: BlocklyVi
             ? shadowBase || regularColour
             : resolveBlocklyShadowSkinColour(regularColour, style)
         : regularColour;
-    const surfaceFill = skinPathFill(path, transformed, style);
+    const surfaceFill = (isDynamicGlowSkin(style) && !shadow)
+        ? (ensureAnimatedFlowGradient((path as SVGGraphicsElement).ownerSVGElement, style, 'body', allowMotion)
+            || skinPathFill(path, transformed, style))
+        : skinPathFill(path, transformed, style);
     path.setAttribute('fill', surfaceFill);
     if (style === 'original') path.style.removeProperty('fill');
     else path.style.setProperty('fill', surfaceFill, 'important');
@@ -1177,7 +1243,7 @@ const paintRoot = (root: Element, block: BlockLike | undefined, style: BlocklyVi
         rootStyle.setProperty('--ck-block-skin-label', resolveBlocklySkinTextColour(transformed, style));
         rootStyle.setProperty('--ck-block-skin-surface', labelSurface);
         if (isDynamicGlowSkin(style) && !shadow) {
-            const strokeUrl = ensureAnimatedStrokeGradient((path as SVGGraphicsElement).ownerSVGElement, style);
+            const strokeUrl = ensureAnimatedFlowGradient((path as SVGGraphicsElement).ownerSVGElement, style, 'stroke', allowMotion);
             if (strokeUrl) rootStyle.setProperty('--ck-block-skin-stroke', strokeUrl);
             else rootStyle.removeProperty('--ck-block-skin-stroke');
         } else {
@@ -1202,13 +1268,25 @@ export const applyBlocklyVisualSkin = (
     const blockToRoot = new Map<Element, BlockLike>();
     let painted = 0;
 
+    // Automatically fall back to static iridescent gradients on huge workspaces so editing stays smooth.
+    const primaryCount = workspace.getAllBlocks?.(false)?.length ?? 0;
+    const allowMotion = primaryCount <= DYNAMIC_SKIN_ANIMATION_BLOCK_LIMIT;
+
     workspaces.forEach((target) => {
+        const parentSvg = target.getParentSvg?.();
+        if (parentSvg) {
+            if (isDynamicGlowSkin(style) && !allowMotion) {
+                parentSvg.setAttribute('data-ck-dynamic-static', 'true');
+            } else {
+                parentSvg.removeAttribute('data-ck-dynamic-static');
+            }
+        }
         const blocks = target.getAllBlocks?.(false) || [];
         blocks.forEach((block) => {
             const root = block.getSvgRoot?.();
             if (!root) return;
             blockToRoot.set(root, block);
-            if (paintRoot(root, block, style)) painted += 1;
+            if (paintRoot(root, block, style, allowMotion)) painted += 1;
         });
     });
 
@@ -1222,7 +1300,7 @@ export const applyBlocklyVisualSkin = (
             // Model-backed roots were already painted above. Repainting every
             // field here doubled the cost of each workspace-wide refresh.
             if (blockToRoot.has(root)) return;
-            if (paintRoot(root, undefined, style)) painted += 1;
+            if (paintRoot(root, undefined, style, allowMotion)) painted += 1;
         });
     });
 

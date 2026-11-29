@@ -123,21 +123,21 @@ export const BLOCKLY_VISUAL_STYLE_OPTIONS: readonly BlocklyVisualStyleOption[] =
         renderer: 'thrasos',
         label: '幻彩流光',
         shortLabel: '流光',
-        description: '全画布同步流动的 RGB 炫彩光边与呼吸光晕，电竞感拉满',
+        description: '全画布同步流动的液态 RGB 块体 + 霓虹光边双流光，电竞感拉满',
     },
     {
         id: 'aurora',
         renderer: 'thrasos',
         label: '极光流萤',
         shortLabel: '极光',
-        description: '冰蓝、翠青与暮紫缓缓流淌的极光动态光效，梦幻耐看',
+        description: '冰蓝、翠青与暮紫整块流淌的极光动态光效，梦幻耐看',
     },
     {
         id: 'ember',
         renderer: 'thrasos',
         label: '脉冲星火',
         shortLabel: '星火',
-        description: '暗曜石体配流动金橙电流光边，硬件通电科技质感',
+        description: '熔岩赤橙整块流动配金红电流光边，硬件通电科技质感',
     },
 ] as const;
 

@@ -138,15 +138,15 @@
           },
           "prism": {
             "label": "Prism RGB",
-            "description": "Canvas-wide flowing RGB rainbow edges and breathing glow with high-contrast labels"
+            "description": "Full-body liquid RGB wave and neon glowing edges synced across the canvas"
           },
           "aurora": {
             "label": "Aurora glow",
-            "description": "Calm animated northern-lights gradient in cyan, emerald, and violet"
+            "description": "Full-body flowing northern-lights gradient in deep cyan, emerald, and violet"
           },
           "ember": {
             "label": "Pulse ember",
-            "description": "Obsidian blocks energized with flowing amber-crimson current borders"
+            "description": "Molten amber-crimson flowing blocks energized with glowing current borders"
           }
         }
       },

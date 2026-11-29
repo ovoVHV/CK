@@ -2255,6 +2255,10 @@ body {
     backdrop-filter: none;
 }
 
+.blocklySvg[data-ck-dynamic-static='true'] .blocklyBlock > .blocklyPath {
+    animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .ck-workspace-shell .ck-block-debug-paused>.blocklyPath {
         animation: none;
@@ -4714,6 +4718,10 @@ body {
     background: linear-gradient(120deg, #fbbf24, #f97316, #f43f5e, #fb923c, #fbbf24);
     background-size: 200% 200%;
     animation: ckSwatchRainbowFlow 3.2s linear infinite;
+}
+
+.blocklySvg[data-ck-dynamic-static='true'] .blocklyBlock > .blocklyPath {
+    animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
