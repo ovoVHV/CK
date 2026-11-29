@@ -13,6 +13,7 @@ import type { AiTaskCheckpoint } from '../services/ai_task_checkpoint';
 import { validateAiContext, type AiMemory, type AiUsage, type AiChatMessage } from '../services/ai_context';
 import { DEFAULT_AI_PREFERENCES, AiChatWriter, newAiChat, loadAiPreferences, saveAiPreferences, listAiChats, loadAiChat, deleteAiChat, type AiPreferences, type AiChat, type AiChatListEntry } from '../services/ai_chat_store';
 import './AiAssistantPanel.css';
+import { AiMarkdownContent } from './AiMarkdownContent';
 import { PanelResizeHandle, useSavedPanelSize } from './PanelResizeHandle';
 import { noDeviceGrants, type AiDeviceGrants, type NewProjectSource } from '../services/ai_project_device';
 import { useUiText } from '../i18n/uiText';
@@ -623,10 +624,13 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
                 </section>}
                 {messages.length>visibleMessages&&<button type="button" className="ck-ai-secondary ck-ai-older" onClick={()=>{follow.current=false;setVisibleMessages(count=>count+80);}}>{tr(`查看更早的 ${Math.min(80,messages.length-visibleMessages)} 条消息`, `Load ${Math.min(80,messages.length-visibleMessages)} earlier messages`)}</button>}
                 {messages.slice(-visibleMessages).map(message => <article key={message.id} className={`ck-ai-message ck-ai-message--${message.role}`}>
-                    <span className="ck-ai-message-label">{message.role === 'user' ? tr('你', 'You') : 'CK AI'}</span><div>{message.text}</div>
+                    <span className="ck-ai-message-label">{message.role === 'user' ? tr('你', 'You') : 'CK AI'}</span>
+                    {message.role === 'assistant'
+                        ? <AiMarkdownContent text={message.text} copyLabel={tr('复制', 'Copy')} copiedLabel={tr('已复制', 'Copied')} />
+                        : <div>{message.text}</div>}
                     {message.attachments?.map(file=><details className="ck-ai-attachment-view" key={file.id}><summary><FileText size={12}/>{file.name}</summary>{file.kind==='image'?<img src={file.content} alt={file.name}/>:<pre>{file.content}</pre>}</details>)}
                 </article>)}
-                {busy && <div className="ck-ai-current"><div className="ck-ai-step" role="status"><Loader2 size={14} className="ck-ai-spin" />{step || tr('正在连接模型', 'Connecting to model')}</div>{stream && <div className="ck-ai-stream">{stream}</div>}</div>}
+                {busy && <div className="ck-ai-current"><div className="ck-ai-step" role="status"><Loader2 size={14} className="ck-ai-spin" />{step || tr('正在连接模型', 'Connecting to model')}</div>{stream && <div className="ck-ai-stream"><AiMarkdownContent text={stream} copyLabel={tr('复制', 'Copy')} copiedLabel={tr('已复制', 'Copied')} /></div>}</div>}
                 {sourceReview&&<section className="ck-ai-resume ck-ai-source-review" aria-label={tr('待创建的工程文件', 'Project files to create')}>
                     <strong>{tr(`新建 ${sourceReview.files.length} 个工程文件`, `Create ${sourceReview.files.length} project file(s)`)}</strong>
                     {sourceReview.files.map(f=><details key={f.path}><summary>{f.path}</summary><pre>{f.code}</pre></details>)}
