@@ -1157,24 +1157,22 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
     }, [syncFlyoutPinOverlay]);
 
     const toggleFlyoutPin = useCallback(() => {
-        setIsFlyoutPinned(prev => {
-            const next = !prev;
-            isFlyoutPinnedRef.current = next;
-            try {
-                window.localStorage.setItem('ck.blockly.flyoutPinned', next ? '1' : '0');
-            } catch { /* best effort */ }
-            const ws = workspaceRef.current;
-            const flyout = ((ws?.getToolbox?.() as any)?.getFlyout?.() || ws?.getFlyout?.()) as any;
-            if (flyout) {
-                if (typeof flyout.setAutoClose === 'function') {
-                    flyout.setAutoClose(!next);
-                } else {
-                    flyout.autoClose = !next;
-                }
+        const next = !isFlyoutPinnedRef.current;
+        isFlyoutPinnedRef.current = next;
+        try {
+            window.localStorage.setItem('ck.blockly.flyoutPinned', next ? '1' : '0');
+        } catch { /* best effort */ }
+        const ws = workspaceRef.current;
+        const flyout = ((ws?.getToolbox?.() as any)?.getFlyout?.() || ws?.getFlyout?.()) as any;
+        if (flyout) {
+            if (typeof flyout.setAutoClose === 'function') {
+                flyout.setAutoClose(!next);
+            } else {
+                flyout.autoClose = !next;
             }
-            requestAnimationFrame(() => syncFlyoutPinOverlay(workspaceRef.current));
-            return next;
-        });
+        }
+        setIsFlyoutPinned(next);
+        requestAnimationFrame(() => syncFlyoutPinOverlay(workspaceRef.current));
     }, [syncFlyoutPinOverlay]);
 
     // Backend / Hardware State
@@ -6428,6 +6426,26 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
                     }
                 };
             }
+            if (typeof flyoutInst.setAutoClose === 'function') {
+                flyoutInst.setAutoClose(!isFlyoutPinnedRef.current);
+            } else {
+                flyoutInst.autoClose = !isFlyoutPinnedRef.current;
+            }
+            if (typeof flyoutInst.autoHide === 'function') {
+                const origFlyoutAutoHide = flyoutInst.autoHide.bind(flyoutInst);
+                flyoutInst.autoHide = (onlyClosePopups: boolean) => {
+                    if (isFlyoutPinnedRef.current) return;
+                    origFlyoutAutoHide(onlyClosePopups);
+                };
+            }
+        }
+        const toolboxInst = ws.getToolbox?.() as any;
+        if (toolboxInst && typeof toolboxInst.autoHide === 'function') {
+            const origToolboxAutoHide = toolboxInst.autoHide.bind(toolboxInst);
+            toolboxInst.autoHide = (onlyClosePopups: boolean) => {
+                if (isFlyoutPinnedRef.current) return;
+                origToolboxAutoHide(onlyClosePopups);
+            };
         }
         syncFlyoutPinOverlay(ws);
 
@@ -8949,8 +8967,14 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
                                 width: `${flyoutHeaderRect.width}px`,
                             }}
                             data-ck-role="flyout-header"
-                            onPointerDown={(event) => event.stopPropagation()}
-                            onMouseDown={(event) => event.stopPropagation()}
+                            onPointerDown={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                            }}
+                            onMouseDown={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                            }}
                         >
                             <div className="ck-flyout-header-title">
                                 <span
@@ -8965,6 +8989,7 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
                             <div className="ck-flyout-header-actions">
                                 <button
                                     type="button"
+                                    tabIndex={-1}
                                     className={`ck-flyout-pin-btn ${isFlyoutPinned ? 'is-pinned' : ''}`}
                                     data-ck-role="flyout-pin-toggle"
                                     aria-pressed={isFlyoutPinned}
@@ -8974,7 +8999,16 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
                                     aria-label={isFlyoutPinned
                                         ? uiText('取消固定积木栏', 'Unpin block drawer')
                                         : uiText('固定积木栏', 'Pin block drawer')}
+                                    onPointerDown={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                    }}
+                                    onMouseDown={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                    }}
                                     onClick={(event) => {
+                                        event.preventDefault();
                                         event.stopPropagation();
                                         toggleFlyoutPin();
                                     }}
@@ -8983,11 +9017,21 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
                                 </button>
                                 <button
                                     type="button"
+                                    tabIndex={-1}
                                     className="ck-flyout-close-btn"
                                     data-ck-role="flyout-close"
                                     title={uiText('收起积木栏', 'Close block drawer')}
                                     aria-label={uiText('收起积木栏', 'Close block drawer')}
+                                    onPointerDown={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                    }}
+                                    onMouseDown={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                    }}
                                     onClick={(event) => {
+                                        event.preventDefault();
                                         event.stopPropagation();
                                         closeFlyoutDrawer();
                                     }}

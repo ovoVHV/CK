@@ -409,6 +409,8 @@ export const LibraryManagerModal = ({
 
     const [arduinoQuery, setArduinoQuery] = useState('');
     const [arduinoResults, setArduinoResults] = useState<any[]>([]);
+    const [arduinoLastSearchedQuery, setArduinoLastSearchedQuery] = useState('');
+    const [arduinoSearchError, setArduinoSearchError] = useState('');
     const [installedArduino, setInstalledArduino] = useState<Record<string, string>>({});
     const [installedArduinoNames, setInstalledArduinoNames] = useState<ArduinoInstalledLibrary[]>([]);
     const [arduinoView, setArduinoView] = useState<'search' | 'installed'>('search');
@@ -1068,20 +1070,27 @@ export const LibraryManagerModal = ({
 
     const searchArduino = async (queryOverride?: string) => {
         const query = n(queryOverride ?? arduinoQuery);
+        if (queryOverride !== undefined) {
+            setArduinoQuery(query);
+        }
+        setArduinoView('search');
+        setArduinoSearchError('');
         if (!query) {
             setArduinoResults([]);
+            setArduinoLastSearchedQuery('');
             setArduinoStatus('');
             return;
         }
 
         const reqId = ++arduinoSearchReqIdRef.current;
         setArduinoLoading(true);
+        setArduinoLastSearchedQuery(query);
         setArduinoStatus(t('manager.search.searching', { query }));
 
         try {
             const raw = await withTimeout(
                 invoke<string>('search_arduino_libraries', { query }),
-                15000,
+                60000,
                 LIBRARY_OPERATION_ERROR_CODES.SEARCH_TIMEOUT,
                 t('manager.errors.searchTimeout'),
             );
@@ -1089,13 +1098,24 @@ export const LibraryManagerModal = ({
 
             const parsed = JSON.parse(String(raw || '{}'));
             const libraries = Array.isArray(parsed?.libraries) ? parsed.libraries : [];
+            const total = typeof parsed?.total === 'number' && parsed.total >= libraries.length
+                ? parsed.total
+                : libraries.length;
             setArduinoResults(libraries);
-            setArduinoStatus(t('manager.search.completed', { count: libraries.length }));
+            setArduinoStatus(
+                total > libraries.length
+                    ? `${t('manager.search.completed', { count: total })}（已按相关性展示前 ${libraries.length} 项）`
+                    : t('manager.search.completed', { count: libraries.length }),
+            );
         } catch (error: any) {
             if (reqId !== arduinoSearchReqIdRef.current) return;
-        const message = String(error?.message || error || t('manager.errors.unknown'));
+            const message = String(error?.message || error || t('manager.errors.unknown'));
             setArduinoResults([]);
             const errorCode = libraryOperationErrorCode(error);
+            const friendly = errorCode === LIBRARY_OPERATION_ERROR_CODES.SEARCH_TIMEOUT
+                ? t('manager.errors.searchTimeout')
+                : message;
+            setArduinoSearchError(friendly);
             setArduinoStatus(
                 errorCode === LIBRARY_OPERATION_ERROR_CODES.SEARCH_TIMEOUT
                     ? t('manager.errors.searchTimeout')
@@ -1783,7 +1803,7 @@ export const LibraryManagerModal = ({
                                             void searchArduino();
                                         }
                                     }}
-                                    className="flex-1 min-w-[220px] h-10 px-3 rounded border"
+                                    className="flex-1 min-w-[220px] h-10 px-3 rounded border border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                                     placeholder={t('manager.searchArduino')}
                                 />
                                 <button
@@ -1799,7 +1819,7 @@ export const LibraryManagerModal = ({
                                     onChange={(event) => setArduinoView(event.target.value as 'search' | 'installed')}
                                     disabled={arduinoBusy}
                                     title={arduinoBusy ? libraryBusyReason : t('manager.switchList')}
-                                    className="h-10 px-3 rounded border"
+                                    className="h-10 px-3 rounded border border-slate-200 bg-white text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                                 >
                                     <option value="search">{t('manager.searchResults')}</option>
                                     <option value="installed">{t('manager.installedLibraries')}</option>
@@ -1808,7 +1828,7 @@ export const LibraryManagerModal = ({
                                     onClick={() => void refreshArduinoInstalled()}
                                     disabled={arduinoBusy}
                                     title={arduinoBusy ? libraryBusyReason : t('manager.refreshArduino')}
-                                    className="h-10 px-3 rounded border disabled:opacity-50"
+                                    className="h-10 px-3 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-50"
                                 >
                                     {t('manager.refresh')}
                                 </button>
@@ -1834,20 +1854,64 @@ export const LibraryManagerModal = ({
                                     }}
                                     disabled={updatingArduinoIndex || arduinoBusy}
                                     title={arduinoBusy ? libraryBusyReason : t('manager.updateIndex')}
-                                    className="h-10 px-3 rounded border disabled:opacity-50"
+                                    className="h-10 px-3 rounded border border-slate-200 dark:border-slate-700 disabled:opacity-50"
                                 >
                                     {updatingArduinoIndex ? t('manager.updating') : t('manager.updateIndex')}
                                 </button>
                             </div>
 
-                            {arduinoStatus && <div className="text-xs text-slate-500">{arduinoStatus}</div>}
-                            {arduinoOpStatus && <div className="text-xs text-slate-500">{arduinoOpStatus}</div>}
+                            {arduinoStatus && <div className="text-xs text-slate-500 dark:text-slate-400">{arduinoStatus}</div>}
+                            {arduinoOpStatus && <div className="text-xs text-slate-500 dark:text-slate-400">{arduinoOpStatus}</div>}
                             {arduinoBusy && (
                                 <div className="text-xs font-medium text-emerald-700 dark:text-emerald-300">
                                     {libraryBusyReason || t('manager.operation.arduinoBusy')}
                                 </div>
                             )}
 
+                            {arduinoView === 'search' && arduinoLoading && (
+                                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300">
+                                    <Loader2 size={14} className="animate-spin text-brand-600 dark:text-brand-300" />
+                                    <span>{t('manager.search.searching', { query: arduinoLastSearchedQuery || arduinoQuery })}</span>
+                                </div>
+                            )}
+
+                            {arduinoView === 'search' && !arduinoLoading && arduinoSearchError && (
+                                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-3 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/35 dark:text-red-300 space-y-2">
+                                    <div className="font-semibold">{t('manager.search.failed')}</div>
+                                    <div className="break-all opacity-90">{arduinoSearchError}</div>
+                                </div>
+                            )}
+
+                            {arduinoView === 'search' && !arduinoLoading && arduinoResults.length === 0 && (
+                                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-800/40 dark:text-slate-300 space-y-3">
+                                    <div>
+                                        {arduinoLastSearchedQuery
+                                            ? `未找到与 “${arduinoLastSearchedQuery}” 匹配的 Arduino 官方源码库，可尝试英文关键词或点击上方“更新索引”后重试。`
+                                            : '输入英文库名或关键词（支持多词如 esp32 servo），或点击下方常用库快速搜索：'}
+                                    </div>
+                                    <div className="flex flex-wrap gap-1.5">
+                                        {['Servo', 'DHT', 'MPU6050', 'ESP32Servo', 'FastLED', 'ArduinoJson', 'OLED', 'AccelStepper'].map((preset) => (
+                                            <button
+                                                key={preset}
+                                                type="button"
+                                                disabled={arduinoBusy}
+                                                onClick={() => void searchArduino(preset)}
+                                                className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-brand-400 hover:text-brand-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-brand-500 dark:hover:text-brand-300 disabled:opacity-50"
+                                            >
+                                                {preset}
+                                            </button>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {arduinoView === 'installed' && installedArduinoNames.length === 0 && (
+                                <div className="rounded-lg border border-slate-200 p-4 text-sm text-slate-500 dark:border-slate-700 dark:text-slate-400">
+                                    {t('manager.noInstalledArduino')}
+                                </div>
+                            )}
+
+                            <div className="space-y-2">
                             {(arduinoView === 'search'
                                 ? arduinoResults
                                 : installedArduinoNames.map((lib) => ({
@@ -1874,9 +1938,9 @@ export const LibraryManagerModal = ({
                                 const isUninstalling = uninstallingArduino === libName;
 
                                 return (
-                                    <div key={libName} className="border rounded-lg p-3">
+                                    <div key={libName} className="border border-slate-200 dark:border-slate-700 rounded-lg p-3">
                                       <div className="flex items-center justify-between gap-3">
-                                        <div className="min-w-0">
+                                        <div className="min-w-0 flex-1">
                                             <div className="font-semibold truncate">{libName}</div>
                                             <div className="text-xs text-slate-500 truncate">
                                                 {latestVersion}{installedVersion ? ` · ${t('manager.versionInstalled', { version: installedVersion })}` : ''}
@@ -1888,7 +1952,7 @@ export const LibraryManagerModal = ({
                                             )}
                                         </div>
 
-                                        <div className="flex items-center gap-2">
+                                        <div className="flex shrink-0 items-center gap-2">
                                             {qualityReport ? <PackageQualityStatusBadge report={qualityReport} /> : null}
                                             {versions.length > 0 && (
                                                 <select
@@ -1896,7 +1960,7 @@ export const LibraryManagerModal = ({
                                                     onChange={(event) => setArduinoVersions((prev) => ({ ...prev, [key]: event.target.value }))}
                                                     disabled={arduinoBusy}
                                                     title={arduinoBusy ? libraryBusyReason : t('manager.selectVersion')}
-                                                    className="h-8 px-2 rounded border text-xs disabled:opacity-50"
+                                                    className="h-8 px-2 rounded border border-slate-200 bg-white text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 disabled:opacity-50"
                                                 >
                                                     <option value="">{t('manager.latest')}</option>
                                                     {versions.map((version) => (
@@ -1950,6 +2014,7 @@ export const LibraryManagerModal = ({
                                     </div>
                                 );
                             })}
+                            </div>
                         </>
                     )}
 

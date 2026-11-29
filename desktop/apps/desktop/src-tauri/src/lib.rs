@@ -22479,11 +22479,107 @@ fn auto_install_known_header_libraries(
     install_known_libraries_with_reasons(install_state, sysroot_path, &reasons)
 }
 
+const ARDUINO_LIB_SEARCH_STDOUT_MAX_BYTES: usize = 32 * 1024 * 1024;
+const ARDUINO_LIB_SEARCH_RESULT_LIMIT: usize = 200;
+
+fn split_arduino_search_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    for ch in query.trim().chars() {
+        match ch {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(ch);
+            }
+            c if c.is_whitespace() && !in_quotes => {
+                if !current.is_empty() {
+                    terms.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        terms.push(current);
+    }
+    terms
+}
+
+fn compact_arduino_library_search_json(raw: &str, query: &str, limit: usize) -> Result<String, String> {
+    let parsed: serde_json::Value = serde_json::from_str(raw)
+        .map_err(|error| format!("Invalid Arduino library search JSON: {}", error))?;
+    let mut libraries = parsed
+        .get("libraries")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let total = libraries.len();
+    let q_lower = query.trim().to_ascii_lowercase();
+    let q_terms: Vec<String> = q_lower
+        .split_whitespace()
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_string())
+        .collect();
+
+    libraries.sort_by(|left, right| {
+        let rank = |entry: &serde_json::Value| -> (u8, usize, String) {
+            let name = entry
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let lower = name.to_ascii_lowercase();
+            let tier = if lower == q_lower {
+                0
+            } else if !q_lower.is_empty() && lower.starts_with(&q_lower) {
+                1
+            } else if !q_lower.is_empty() && lower.contains(&q_lower) {
+                2
+            } else if !q_terms.is_empty() && q_terms.iter().all(|term| lower.contains(term)) {
+                3
+            } else {
+                4
+            };
+            (tier, name.len(), lower)
+        };
+        rank(left).cmp(&rank(right))
+    });
+
+    let compacted: Vec<serde_json::Value> = libraries
+        .into_iter()
+        .take(limit)
+        .map(|entry| {
+            let mut obj = serde_json::Map::new();
+            if let Some(name) = entry.get("name") {
+                obj.insert("name".to_string(), name.clone());
+            }
+            if let Some(latest) = entry.get("latest") {
+                obj.insert("latest".to_string(), latest.clone());
+            }
+            if let Some(versions) = entry.get("available_versions") {
+                obj.insert("available_versions".to_string(), versions.clone());
+            }
+            serde_json::Value::Object(obj)
+        })
+        .collect();
+
+    let mut out = serde_json::Map::new();
+    out.insert("libraries".to_string(), serde_json::Value::Array(compacted));
+    out.insert("total".to_string(), serde_json::Value::from(total));
+    if let Some(status) = parsed.get("status") {
+        out.insert("status".to_string(), status.clone());
+    }
+    serde_json::to_string(&serde_json::Value::Object(out))
+        .map_err(|error| format!("Failed to serialize Arduino library search result: {}", error))
+}
+
 #[tauri::command]
 async fn search_arduino_libraries(app: AppHandle, query: String) -> Result<String, String> {
     let q = query.trim().to_string();
     if q.is_empty() {
-        return Ok("{\"libraries\":[],\"status\":\"empty_query\"}".to_string());
+        return Ok("{\"libraries\":[],\"total\":0,\"status\":\"empty_query\"}".to_string());
     }
 
     let sysroot = get_app_sysroot().await?;
@@ -22496,8 +22592,11 @@ async fn search_arduino_libraries(app: AppHandle, query: String) -> Result<Strin
         cmd.arg("--config-file")
             .arg(&yaml_path)
             .arg("lib")
-            .arg("search")
-            .arg(&q)
+            .arg("search");
+        for term in split_arduino_search_terms(&q) {
+            cmd.arg(term);
+        }
+        cmd.arg("--omit-releases-details")
             .arg("--format")
             .arg("json");
         #[cfg(target_os = "windows")]
@@ -22506,15 +22605,58 @@ async fn search_arduino_libraries(app: AppHandle, query: String) -> Result<Strin
             cmd.creation_flags(0x08000000);
         }
 
-        let output =
-            run_registered_install_output(&install_state, &mut cmd, "arduino-cli lib search")?;
+        let output = run_registered_install_output_with_limits(
+            &install_state,
+            &mut cmd,
+            "arduino-cli lib search",
+            ARDUINO_LIB_SEARCH_STDOUT_MAX_BYTES,
+            PACKAGE_TOOL_STDERR_MAX_BYTES,
+            InstallProcessScope::PackageTool,
+        )?;
         if !output.status.success() {
             return Err(cli_output_error(&output));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        let raw = String::from_utf8_lossy(&output.stdout);
+        compact_arduino_library_search_json(&raw, &q, ARDUINO_LIB_SEARCH_RESULT_LIMIT)
     })
     .await
     .map_err(|e| format!("Task join error: {}", e))?
+}
+
+#[cfg(test)]
+mod arduino_library_search_tests {
+    use super::{compact_arduino_library_search_json, split_arduino_search_terms};
+
+    #[test]
+    fn splits_multi_word_and_quoted_terms() {
+        assert_eq!(
+            split_arduino_search_terms("esp32 servo"),
+            vec!["esp32".to_string(), "servo".to_string()]
+        );
+        assert_eq!(
+            split_arduino_search_terms("author:\"Daniel Garcia\" FastLED"),
+            vec!["author:\"Daniel Garcia\"".to_string(), "FastLED".to_string()]
+        );
+    }
+
+    #[test]
+    fn compacts_releases_sorts_exact_match_first_and_caps_results() {
+        let raw = r#"{
+            "libraries": [
+                {"name": "MyServoHelper", "releases": {"1.0.0": {"huge": true}}, "latest": {"version": "1.0.0"}, "available_versions": ["1.0.0"]},
+                {"name": "Servo", "releases": {"1.3.0": {"huge": true}}, "latest": {"version": "1.3.0"}, "available_versions": ["1.3.0"]},
+                {"name": "ServoEasing", "releases": {"3.4.0": {"huge": true}}, "latest": {"version": "3.4.0"}, "available_versions": ["3.4.0"]}
+            ]
+        }"#;
+        let out = compact_arduino_library_search_json(raw, "servo", 2).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed["total"], 3);
+        let libs = parsed["libraries"].as_array().unwrap();
+        assert_eq!(libs.len(), 2);
+        assert_eq!(libs[0]["name"], "Servo");
+        assert_eq!(libs[1]["name"], "ServoEasing");
+        assert!(libs[0].get("releases").is_none());
+    }
 }
 
 fn lib_list_cache() -> &'static std::sync::Mutex<(String, std::time::Instant)> {

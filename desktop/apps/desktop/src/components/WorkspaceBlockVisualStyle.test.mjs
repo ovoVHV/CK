@@ -329,3 +329,10 @@ test('visual skins do not own the workspace surface', async () => {
         );
     }
 });
+
+test('flyout pin button prevents focus-blur collapse and guards Blockly autoHide while pinned', () => {
+    assert.match(workspaceSource, /data-ck-role="flyout-pin-toggle"[\s\S]*?onMouseDown=\{\(event\) => \{\s*event\.preventDefault\(\);/);
+    assert.match(workspaceSource, /data-ck-role="flyout-pin-toggle"[\s\S]*?onPointerDown=\{\(event\) => \{\s*event\.preventDefault\(\);/);
+    assert.match(workspaceSource, /toolboxInst\.autoHide = \(onlyClosePopups: boolean\) => \{\s*if \(isFlyoutPinnedRef\.current\) return;/);
+    assert.match(workspaceSource, /flyoutInst\.autoHide = \(onlyClosePopups: boolean\) => \{\s*if \(isFlyoutPinnedRef\.current\) return;/);
+});
