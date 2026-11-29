@@ -56,7 +56,7 @@ const withSvgDom = (markup, run) => {
 };
 
 test('every semantic role keeps readable labels across every non-original skin', () => {
-    const styles = ['pastel', 'arcade', 'sticker', 'neon', 'mono'];
+    const styles = ['pastel', 'arcade', 'sticker', 'neon', 'mono', 'blueprint', 'glass', 'cyber', 'forest', 'sunset', 'candy', 'prism', 'aurora', 'ember'];
     const roleTypes = [
         'ck_setup_event',
         'controls_if',
@@ -84,7 +84,7 @@ test('every semantic role keeps readable labels across every non-original skin',
 });
 
 test('each non-original skin keeps one stable block-label colour across semantic categories', () => {
-    const styles = ['pastel', 'arcade', 'sticker', 'neon', 'mono'];
+    const styles = ['pastel', 'arcade', 'sticker', 'neon', 'mono', 'blueprint', 'glass', 'cyber', 'forest', 'sunset', 'candy', 'prism', 'aurora', 'ember'];
     const categorySamples = [
         ['ck_setup_event', '#22c55e'],
         ['controls_if', '#4f7de8'],

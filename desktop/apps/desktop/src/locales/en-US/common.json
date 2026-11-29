@@ -111,6 +111,42 @@
           "mono": {
             "label": "Graphite grayscale",
             "description": "Low-distraction grayscale for focused code reading"
+          },
+          "blueprint": {
+            "label": "Blueprint",
+            "description": "Deep technical blue with crisp drafting grid lines for hardware makers"
+          },
+          "glass": {
+            "label": "Frosted glass",
+            "description": "Translucent luminous sheen with crisp light borders and modern depth"
+          },
+          "cyber": {
+            "label": "Cyber matrix",
+            "description": "Obsidian scanlines with electric high-contrast glowing edges"
+          },
+          "forest": {
+            "label": "Matcha forest",
+            "description": "Low-saturation matcha, cedar, and warm sand tones that stay easy on the eyes"
+          },
+          "sunset": {
+            "label": "Warm sunset",
+            "description": "Coral, amber gold, and twilight plum gradients with warm contrast"
+          },
+          "candy": {
+            "label": "Cream macaron",
+            "description": "Bright airy macaron pastels with soft white outlines and crisp dark labels"
+          },
+          "prism": {
+            "label": "Prism RGB",
+            "description": "Canvas-wide flowing RGB rainbow edges and breathing glow with high-contrast labels"
+          },
+          "aurora": {
+            "label": "Aurora glow",
+            "description": "Calm animated northern-lights gradient in cyan, emerald, and violet"
+          },
+          "ember": {
+            "label": "Pulse ember",
+            "description": "Obsidian blocks energized with flowing amber-crimson current borders"
           }
         }
       },

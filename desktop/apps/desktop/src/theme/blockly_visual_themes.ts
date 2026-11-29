@@ -88,6 +88,114 @@ const MONO_BLOCK_STYLES: BlockStyleMap = {
     variable_dynamic_blocks: { colourPrimary: '#A3A3A3', colourSecondary: '#737373', colourTertiary: '#525252' },
 };
 
+const BLUEPRINT_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#1D4ED8', colourSecondary: '#1E40AF', colourTertiary: '#1E3A8A' },
+    logic_blocks: { colourPrimary: '#2563EB', colourSecondary: '#1D4ED8', colourTertiary: '#1E40AF' },
+    loop_blocks: { colourPrimary: '#0E7490', colourSecondary: '#155E75', colourTertiary: '#164E63' },
+    math_blocks: { colourPrimary: '#0369A1', colourSecondary: '#075985', colourTertiary: '#0C4A6E' },
+    text_blocks: { colourPrimary: '#335C99', colourSecondary: '#28497C', colourTertiary: '#1D375E' },
+    procedure_blocks: { colourPrimary: '#3730A3', colourSecondary: '#312E81', colourTertiary: '#26246A' },
+    list_blocks: { colourPrimary: '#1E5B9A', colourSecondary: '#17487C', colourTertiary: '#11375E' },
+    variable_blocks: { colourPrimary: '#0F766E', colourSecondary: '#115E59', colourTertiary: '#134E4A' },
+    variable_dynamic_blocks: { colourPrimary: '#1D648A', colourSecondary: '#164E6E', colourTertiary: '#103B54' },
+};
+
+const GLASS_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#4F74B8', colourSecondary: '#3F5F99', colourTertiary: '#314B7B' },
+    logic_blocks: { colourPrimary: '#3B82C4', colourSecondary: '#2E6AA3', colourTertiary: '#245382' },
+    loop_blocks: { colourPrimary: '#2D9D8F', colourSecondary: '#238075', colourTertiary: '#1B665D' },
+    math_blocks: { colourPrimary: '#5D9C42', colourSecondary: '#4A7E34', colourTertiary: '#396228' },
+    text_blocks: { colourPrimary: '#C07A3E', colourSecondary: '#9E6330', colourTertiary: '#7C4D25' },
+    procedure_blocks: { colourPrimary: '#7E5BB5', colourSecondary: '#664894', colourTertiary: '#4F3774' },
+    list_blocks: { colourPrimary: '#5A6AC2', colourSecondary: '#48559F', colourTertiary: '#37427D' },
+    variable_blocks: { colourPrimary: '#B85284', colourSecondary: '#96416A', colourTertiary: '#763153' },
+    variable_dynamic_blocks: { colourPrimary: '#9E549B', colourSecondary: '#80427E', colourTertiary: '#633262' },
+};
+
+const CYBER_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#0EA5E9', colourSecondary: '#0284C7', colourTertiary: '#0369A1' },
+    logic_blocks: { colourPrimary: '#38BDF8', colourSecondary: '#0EA5E9', colourTertiary: '#0284C7' },
+    loop_blocks: { colourPrimary: '#10B981', colourSecondary: '#059669', colourTertiary: '#047857' },
+    math_blocks: { colourPrimary: '#84CC16', colourSecondary: '#65A30D', colourTertiary: '#4D7C0F' },
+    text_blocks: { colourPrimary: '#F59E0B', colourSecondary: '#D97706', colourTertiary: '#B45309' },
+    procedure_blocks: { colourPrimary: '#A855F7', colourSecondary: '#9333EA', colourTertiary: '#7E22CE' },
+    list_blocks: { colourPrimary: '#6366F1', colourSecondary: '#4F46E5', colourTertiary: '#4338CA' },
+    variable_blocks: { colourPrimary: '#EC4899', colourSecondary: '#DB2777', colourTertiary: '#BE185D' },
+    variable_dynamic_blocks: { colourPrimary: '#D946EF', colourSecondary: '#C026D3', colourTertiary: '#A21CAF' },
+};
+
+const FOREST_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#4B7A5E', colourSecondary: '#3C644C', colourTertiary: '#2E4E3B' },
+    logic_blocks: { colourPrimary: '#3F7278', colourSecondary: '#325C61', colourTertiary: '#26474B' },
+    loop_blocks: { colourPrimary: '#52824F', colourSecondary: '#41693F', colourTertiary: '#325131' },
+    math_blocks: { colourPrimary: '#6F8A42', colourSecondary: '#5A7134', colourTertiary: '#465828' },
+    text_blocks: { colourPrimary: '#9B754B', colourSecondary: '#7E5E3B', colourTertiary: '#62482D' },
+    procedure_blocks: { colourPrimary: '#6F6289', colourSecondary: '#5A4F70', colourTertiary: '#463D57' },
+    list_blocks: { colourPrimary: '#4D7588', colourSecondary: '#3E5F6E', colourTertiary: '#304955' },
+    variable_blocks: { colourPrimary: '#96616A', colourSecondary: '#7A4E55', colourTertiary: '#5F3C42' },
+    variable_dynamic_blocks: { colourPrimary: '#856078', colourSecondary: '#6C4D61', colourTertiary: '#543B4B' },
+};
+
+const SUNSET_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#D95D39', colourSecondary: '#B94A2A', colourTertiary: '#933920' },
+    logic_blocks: { colourPrimary: '#B85070', colourSecondary: '#973F5A', colourTertiary: '#773146' },
+    loop_blocks: { colourPrimary: '#C96F28', colourSecondary: '#A65A1E', colourTertiary: '#834616' },
+    math_blocks: { colourPrimary: '#BA8123', colourSecondary: '#98681A', colourTertiary: '#775112' },
+    text_blocks: { colourPrimary: '#C65B4B', colourSecondary: '#A4493C', colourTertiary: '#82392E' },
+    procedure_blocks: { colourPrimary: '#7B4E8E', colourSecondary: '#633E73', colourTertiary: '#4D2F59' },
+    list_blocks: { colourPrimary: '#965282', colourSecondary: '#7A4169', colourTertiary: '#5E3251' },
+    variable_blocks: { colourPrimary: '#C74968', colourSecondary: '#A43A54', colourTertiary: '#822D42' },
+    variable_dynamic_blocks: { colourPrimary: '#AC4E7E', colourSecondary: '#8C3E66', colourTertiary: '#6E2F50' },
+};
+
+const CANDY_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#74C7B8', colourSecondary: '#5BB0A1', colourTertiary: '#469285' },
+    logic_blocks: { colourPrimary: '#7FB4F2', colourSecondary: '#659CDC', colourTertiary: '#4E82C0' },
+    loop_blocks: { colourPrimary: '#8FD694', colourSecondary: '#75BE7A', colourTertiary: '#5CA361' },
+    math_blocks: { colourPrimary: '#C8DC6C', colourSecondary: '#B0C454', colourTertiary: '#94A83F' },
+    text_blocks: { colourPrimary: '#F7B47E', colourSecondary: '#DF9B64', colourTertiary: '#C2804C' },
+    procedure_blocks: { colourPrimary: '#BC9CEB', colourSecondary: '#A281D3', colourTertiary: '#8767B7' },
+    list_blocks: { colourPrimary: '#9AAEF2', colourSecondary: '#8095DC', colourTertiary: '#687BC0' },
+    variable_blocks: { colourPrimary: '#F29BB9', colourSecondary: '#DA81A0', colourTertiary: '#BE6887' },
+    variable_dynamic_blocks: { colourPrimary: '#E39ED4', colourSecondary: '#CA84BC', colourTertiary: '#AE6AA0' },
+};
+
+const PRISM_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#EC4899', colourSecondary: '#DB2777', colourTertiary: '#BE185D' },
+    logic_blocks: { colourPrimary: '#38BDF8', colourSecondary: '#0EA5E9', colourTertiary: '#0284C7' },
+    loop_blocks: { colourPrimary: '#10B981', colourSecondary: '#059669', colourTertiary: '#047857' },
+    math_blocks: { colourPrimary: '#84CC16', colourSecondary: '#65A30D', colourTertiary: '#4D7C0F' },
+    text_blocks: { colourPrimary: '#F59E0B', colourSecondary: '#D97706', colourTertiary: '#B45309' },
+    procedure_blocks: { colourPrimary: '#A855F7', colourSecondary: '#9333EA', colourTertiary: '#7E22CE' },
+    list_blocks: { colourPrimary: '#6366F1', colourSecondary: '#4F46E5', colourTertiary: '#4338CA' },
+    variable_blocks: { colourPrimary: '#F43F5E', colourSecondary: '#E11D48', colourTertiary: '#BE123C' },
+    variable_dynamic_blocks: { colourPrimary: '#D946EF', colourSecondary: '#C026D3', colourTertiary: '#A21CAF' },
+};
+
+const AURORA_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#06B6D4', colourSecondary: '#0891B2', colourTertiary: '#0E7490' },
+    logic_blocks: { colourPrimary: '#3B82F6', colourSecondary: '#2563EB', colourTertiary: '#1D4ED8' },
+    loop_blocks: { colourPrimary: '#10B981', colourSecondary: '#059669', colourTertiary: '#047857' },
+    math_blocks: { colourPrimary: '#14B8A6', colourSecondary: '#0D9488', colourTertiary: '#0F766E' },
+    text_blocks: { colourPrimary: '#818CF8', colourSecondary: '#6366F1', colourTertiary: '#4F46E5' },
+    procedure_blocks: { colourPrimary: '#A855F7', colourSecondary: '#9333EA', colourTertiary: '#7E22CE' },
+    list_blocks: { colourPrimary: '#6366F1', colourSecondary: '#4F46E5', colourTertiary: '#4338CA' },
+    variable_blocks: { colourPrimary: '#C084FC', colourSecondary: '#A855F7', colourTertiary: '#9333EA' },
+    variable_dynamic_blocks: { colourPrimary: '#38BDF8', colourSecondary: '#0EA5E9', colourTertiary: '#0284C7' },
+};
+
+const EMBER_BLOCK_STYLES: BlockStyleMap = {
+    hat_blocks: { colourPrimary: '#F97316', colourSecondary: '#EA580C', colourTertiary: '#C2410C' },
+    logic_blocks: { colourPrimary: '#F59E0B', colourSecondary: '#D97706', colourTertiary: '#B45309' },
+    loop_blocks: { colourPrimary: '#EF4444', colourSecondary: '#DC2626', colourTertiary: '#B91C1C' },
+    math_blocks: { colourPrimary: '#EAB308', colourSecondary: '#CA8A04', colourTertiary: '#A16207' },
+    text_blocks: { colourPrimary: '#FB923C', colourSecondary: '#F97316', colourTertiary: '#EA580C' },
+    procedure_blocks: { colourPrimary: '#F43F5E', colourSecondary: '#E11D48', colourTertiary: '#BE123C' },
+    list_blocks: { colourPrimary: '#D97706', colourSecondary: '#B45309', colourTertiary: '#92400E' },
+    variable_blocks: { colourPrimary: '#EC4899', colourSecondary: '#DB2777', colourTertiary: '#BE185D' },
+    variable_dynamic_blocks: { colourPrimary: '#FB7185', colourSecondary: '#F43F5E', colourTertiary: '#E11D48' },
+};
+
 const FONT_STYLE = {
     family: '"Inter", "Segoe UI", "Microsoft YaHei", "Roboto", Helvetica, Arial, sans-serif',
     weight: 'bold',
@@ -139,6 +247,15 @@ const blockStylesFor = (style: BlocklyVisualStyle): BlockStyleMap => {
         case 'sticker': return STICKER_BLOCK_STYLES;
         case 'neon': return NEON_BLOCK_STYLES;
         case 'mono': return MONO_BLOCK_STYLES;
+        case 'blueprint': return BLUEPRINT_BLOCK_STYLES;
+        case 'glass': return GLASS_BLOCK_STYLES;
+        case 'cyber': return CYBER_BLOCK_STYLES;
+        case 'forest': return FOREST_BLOCK_STYLES;
+        case 'sunset': return SUNSET_BLOCK_STYLES;
+        case 'candy': return CANDY_BLOCK_STYLES;
+        case 'prism': return PRISM_BLOCK_STYLES;
+        case 'aurora': return AURORA_BLOCK_STYLES;
+        case 'ember': return EMBER_BLOCK_STYLES;
         case 'pastel':
         default: return PASTEL_BLOCK_STYLES;
     }
@@ -182,6 +299,42 @@ const THEMES: Record<BlocklyVisualStyle, Record<ResolvedTheme, Blockly.Theme>> =
     mono: {
         light: defineStyleTheme('mono', 'light'),
         dark: defineStyleTheme('mono', 'dark'),
+    },
+    blueprint: {
+        light: defineStyleTheme('blueprint', 'light'),
+        dark: defineStyleTheme('blueprint', 'dark'),
+    },
+    glass: {
+        light: defineStyleTheme('glass', 'light'),
+        dark: defineStyleTheme('glass', 'dark'),
+    },
+    cyber: {
+        light: defineStyleTheme('cyber', 'light'),
+        dark: defineStyleTheme('cyber', 'dark'),
+    },
+    forest: {
+        light: defineStyleTheme('forest', 'light'),
+        dark: defineStyleTheme('forest', 'dark'),
+    },
+    sunset: {
+        light: defineStyleTheme('sunset', 'light'),
+        dark: defineStyleTheme('sunset', 'dark'),
+    },
+    candy: {
+        light: defineStyleTheme('candy', 'light'),
+        dark: defineStyleTheme('candy', 'dark'),
+    },
+    prism: {
+        light: defineStyleTheme('prism', 'light'),
+        dark: defineStyleTheme('prism', 'dark'),
+    },
+    aurora: {
+        light: defineStyleTheme('aurora', 'light'),
+        dark: defineStyleTheme('aurora', 'dark'),
+    },
+    ember: {
+        light: defineStyleTheme('ember', 'light'),
+        dark: defineStyleTheme('ember', 'dark'),
     },
 };
 

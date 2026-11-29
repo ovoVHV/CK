@@ -54,7 +54,7 @@ test('migrates old renderer preferences into visual-only skins', () => {
     assert.equal(visualStyle.normalizeBlocklyVisualStyle('round'), 'sticker');
 });
 
-test('exposes the six built-in skins with one renderer and user-facing labels', () => {
+test('exposes all fifteen built-in skins with one renderer and user-facing labels', () => {
     assert.deepEqual(
         visualStyle.BLOCKLY_VISUAL_STYLE_OPTIONS.map(option => [option.id, option.renderer]),
         [
@@ -64,6 +64,15 @@ test('exposes the six built-in skins with one renderer and user-facing labels', 
             ['sticker', 'thrasos'],
             ['neon', 'thrasos'],
             ['mono', 'thrasos'],
+            ['blueprint', 'thrasos'],
+            ['glass', 'thrasos'],
+            ['cyber', 'thrasos'],
+            ['forest', 'thrasos'],
+            ['sunset', 'thrasos'],
+            ['candy', 'thrasos'],
+            ['prism', 'thrasos'],
+            ['aurora', 'thrasos'],
+            ['ember', 'thrasos'],
         ],
     );
     visualStyle.BLOCKLY_VISUAL_STYLE_OPTIONS.forEach(option => {

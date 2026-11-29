@@ -30,34 +30,75 @@ const STYLE_SAMPLE_PALETTES: Record<BlocklyVisualStyle, readonly [string, string
     sticker: ['#6679AA', '#4D8585', '#A95B70'],
     neon: ['#3D8BFF', '#00D6C9', '#FF5CA8'],
     mono: ['#64748B', '#A1A1AA', '#D4D4D8'],
+    blueprint: ['#1D4ED8', '#0E7490', '#335C99'],
+    glass: ['#4F74B8', '#2D9D8F', '#B85284'],
+    cyber: ['#0EA5E9', '#10B981', '#EC4899'],
+    forest: ['#4B7A5E', '#6F8A42', '#9B754B'],
+    sunset: ['#D95D39', '#C96F28', '#7B4E8E'],
+    candy: ['#74C7B8', '#7FB4F2', '#F29BB9'],
+    prism: ['#FF3D81', '#00F5A0', '#00D2FF'],
+    aurora: ['#22D3EE', '#34D399', '#A855F7'],
+    ember: ['#FBBF24', '#F97316', '#F43F5E'],
 };
 
 export const BlockVisualStyleSample = ({ style }: { style: BlocklyVisualStyle }) => {
     const palette = STYLE_SAMPLE_PALETTES[style];
+    const isDynamic = style === 'prism' || style === 'aurora' || style === 'ember';
+    const isDarkSwatch = style === 'arcade' || style === 'neon' || style === 'cyber' || style === 'blueprint' || isDynamic;
     return (
         <span
-            className={`relative block h-10 w-14 shrink-0 overflow-hidden rounded-lg border ${style === 'arcade' || style === 'neon'
-                ? 'border-slate-700 bg-[#0a1018] shadow-inner'
-                : style === 'sticker'
-                    ? 'border-amber-200 bg-[#f6f0e2] shadow-sm'
-                    : style === 'mono'
-                        ? 'border-slate-300 bg-slate-100 shadow-sm'
-                    : 'border-blue-100 bg-[#f8fbff]'}`}
+            className={`relative block h-10 w-14 shrink-0 overflow-hidden rounded-lg border ${style === 'prism'
+                ? 'border-fuchsia-400/80 bg-[#090e1c] shadow-[0_0_10px_rgba(0,210,255,0.35)]'
+                : style === 'aurora'
+                    ? 'border-emerald-400/75 bg-[#081b2a] shadow-[0_0_10px_rgba(52,211,153,0.3)]'
+                    : style === 'ember'
+                        ? 'border-orange-400/80 bg-[#1a0c12] shadow-[0_0_10px_rgba(249,115,22,0.35)]'
+                        : style === 'blueprint'
+                            ? 'border-sky-400/60 bg-[#0b1c36] shadow-inner'
+                            : style === 'cyber'
+                                ? 'border-cyan-500/60 bg-[#050a14] shadow-inner'
+                                : style === 'arcade' || style === 'neon'
+                                    ? 'border-slate-700 bg-[#0a1018] shadow-inner'
+                                    : style === 'sticker'
+                                        ? 'border-amber-200 bg-[#f6f0e2] shadow-sm'
+                                        : style === 'forest'
+                                            ? 'border-emerald-200 bg-[#f2f4ec] shadow-sm'
+                                            : style === 'sunset'
+                                                ? 'border-orange-200 bg-[#2b1a2f] shadow-sm'
+                                                : style === 'glass'
+                                                    ? 'border-slate-300/70 bg-gradient-to-br from-slate-100 to-sky-100 shadow-sm'
+                                                    : style === 'candy'
+                                                        ? 'border-pink-200 bg-[#fff8fb] shadow-sm'
+                                                        : style === 'mono'
+                                                            ? 'border-slate-300 bg-slate-100 shadow-sm'
+                                                            : 'border-blue-100 bg-[#f8fbff]'}`}
             aria-hidden="true"
             data-ck-role={`block-visual-style-sample-${style}`}
         >
+            {isDynamic && (
+                <span
+                    className={`pointer-events-none absolute inset-0 opacity-25 ${style === 'prism'
+                        ? 'ck-skin-swatch-prism'
+                        : style === 'aurora'
+                            ? 'ck-skin-swatch-aurora'
+                            : 'ck-skin-swatch-ember'}`}
+                />
+            )}
             {palette.map((colour, index) => (
                 <span
                     key={colour}
-                    className={`absolute left-2 h-2.5 rounded-sm border border-white/70 ${style === 'arcade' || style === 'neon'
-                        ? 'shadow-[1px_2px_0_rgba(0,0,0,0.72)]'
-                        : style === 'sticker'
-                            ? 'border-dashed shadow-[1px_2px_2px_rgba(87,69,48,0.24)]'
-                            : style === 'mono'
-                                ? 'border-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.2)]'
-                            : 'shadow-[0_1px_2px_rgba(71,85,105,0.16)]'}`}
+                    className={`absolute left-2 h-2.5 rounded-sm border ${isDynamic
+                        ? 'border-white/90 shadow-[0_0_6px_rgba(255,255,255,0.45)]'
+                        : isDarkSwatch
+                            ? 'border-white/70 shadow-[1px_2px_0_rgba(0,0,0,0.72)]'
+                            : style === 'sticker'
+                                ? 'border-white/70 border-dashed shadow-[1px_2px_2px_rgba(87,69,48,0.24)]'
+                                : style === 'mono'
+                                    ? 'border-slate-500 shadow-[0_1px_2px_rgba(15,23,42,0.2)]'
+                                    : 'border-white/70 shadow-[0_1px_2px_rgba(71,85,105,0.16)]'}`}
                     style={{
-                        backgroundColor: colour,
+                        backgroundColor: isDynamic ? '#0f172a' : colour,
+                        borderColor: isDynamic ? colour : undefined,
                         top: 4 + index * 11,
                         width: 30 + index * 5,
                         transform: style === 'sticker' ? `rotate(${index === 1 ? -1.5 : 1}deg)` : undefined,
@@ -157,6 +198,7 @@ export function BlockVisualStyleControl({
                     <div className="px-2.5 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
                         {tr('工作区积木外观', 'Workspace Block Skin')}
                     </div>
+                    <div className="max-h-[420px] overflow-y-auto pr-0.5">
                     {BLOCKLY_VISUAL_STYLE_OPTIONS.map(option => {
                         const selected = option.id === value;
                         const label = t(`settings.appearance.blockSkin.styles.${option.id}.label`, { defaultValue: option.label });
@@ -185,6 +227,7 @@ export function BlockVisualStyleControl({
                             </button>
                         );
                     })}
+                    </div>
                     <div className="mx-2 mt-1 border-t border-slate-100 px-0 pb-1 pt-2 text-[9px] leading-4 text-slate-400 dark:border-slate-700 dark:text-slate-500">
                         {tr('只改变颜色与质感，不改变积木形状、代码或工程格式。', 'Changes colors and texture only; block geometry, code, and project files stay unchanged.')}
                     </div>

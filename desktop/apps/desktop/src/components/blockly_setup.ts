@@ -283,15 +283,15 @@ const SIMPLE_TIMER_SLOT_OPTIONS: [string, string][] = [
     ['12', '12'],
     ['13', '13'],
 ];
-const TIME_HUE = '#F59E0B';
-const LOGIC_HUE = '#3B82F6';
-const LOOP_HUE = '#22C55E';
-const SERIAL_HUE = '#2563EB';
-const MATH_HUE = '#65A30D';
-const VARIABLE_HUE = '#C026D3';
-const TEXT_HUE = '#14B8A6';
-const ARRAY_HUE = '#7C3AED';
-const FUNCTION_HUE = '#8B5CF6';
+const TIME_HUE = '#D9822B';
+const LOGIC_HUE = '#4A7BD0';
+const LOOP_HUE = '#2E9E6B';
+const SERIAL_HUE = '#3B6FD4';
+const MATH_HUE = '#6C9A32';
+const VARIABLE_HUE = '#B84A8C';
+const TEXT_HUE = '#26948B';
+const ARRAY_HUE = '#6F5CC4';
+const FUNCTION_HUE = '#8158C7';
 const FUNCTION_RETURN_TYPE_OPTIONS: [string, string][] = [
     ['整型 int', 'int'],
     ['长整型 long', 'long'],
@@ -3254,10 +3254,11 @@ Blockly.Blocks['delay_ms'] = {
 
 Blockly.Blocks['controls_global_defs_custom'] = {
     init: function () {
-        this.appendStatementInput('DO')
-            .setCheck(null)
+        this.appendDummyInput()
             .appendField('\u5168\u5c40\u5b9a\u4e49');
-        this.setColour('#4F6D8A');
+        this.appendStatementInput('DO')
+            .setCheck(null);
+        this.setColour('#4E6582');
         this.setTooltip('\u5728 setup() \u548c loop() \u4e4b\u524d\u751f\u6548\u7684\u5168\u5c40\u5b9a\u4e49\uff08\u53d8\u91cf\u3001\u6570\u7ec4\u3001#define \u5b8f\u3001\u5916\u8bbe\u58f0\u660e\u7b49\uff09');
         this.setHelpUrl('');
     }
@@ -3265,10 +3266,11 @@ Blockly.Blocks['controls_global_defs_custom'] = {
 
 Blockly.Blocks['controls_setup_custom'] = {
     init: function () {
-        this.appendStatementInput('DO')
-            .setCheck(null)
+        this.appendDummyInput()
             .appendField('\u521d\u59cb\u5316');
-        this.setColour(LOOP_HUE);
+        this.appendStatementInput('DO')
+            .setCheck(null);
+        this.setColour('#D97706');
         this.setTooltip('\u5728 setup() \u4e2d\u6267\u884c\u4e00\u6b21');
         this.setHelpUrl('');
     }
@@ -3276,9 +3278,10 @@ Blockly.Blocks['controls_setup_custom'] = {
 
 Blockly.Blocks['controls_loop_custom'] = {
     init: function () {
-        this.appendStatementInput('DO')
-            .setCheck(null)
+        this.appendDummyInput()
             .appendField('loop \u5faa\u73af');
+        this.appendStatementInput('DO')
+            .setCheck(null);
         this.setColour(LOOP_HUE);
         this.setTooltip('\u4f5c\u4e3a loop() \u4e3b\u4f53\u7684\u663e\u5f0f\u79ef\u6728');
         this.setHelpUrl('');

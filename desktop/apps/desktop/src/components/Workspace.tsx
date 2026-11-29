@@ -747,8 +747,8 @@ const seedStructuredStarterBlocks = (workspace: Blockly.WorkspaceSvg) => {
     try {
         const starterSpecs: Array<{ type: string; x: number; y: number }> = [
             { type: 'controls_global_defs_custom', x: 40, y: 40 },
-            { type: 'controls_setup_custom', x: 280, y: 40 },
-            { type: 'controls_loop_custom', x: 520, y: 40 },
+            { type: 'controls_setup_custom', x: 380, y: 40 },
+            { type: 'controls_loop_custom', x: 720, y: 40 },
         ];
         for (const spec of starterSpecs) {
             if (!Blockly.Blocks[spec.type]) continue;
@@ -793,13 +793,16 @@ const syncStructuredRootProtection = (workspace: Blockly.WorkspaceSvg | null | u
 };
 
 const syncOrphanBlockVisuals = (workspace: Blockly.WorkspaceSvg | null | undefined) => {
-    if (!workspace || typeof workspace.getTopBlocks !== 'function') return;
+    if (!workspace || typeof workspace.getAllBlocks !== 'function') return;
     syncStructuredRootProtection(workspace);
     const structured = hasStructuredWorkspaceRoots(workspace);
-    for (const topBlock of workspace.getTopBlocks(false)) {
-        const svgRoot = (topBlock as Blockly.BlockSvg)?.getSvgRoot?.();
+    const dragging = typeof workspace.isDragging === 'function' && workspace.isDragging();
+    for (const block of workspace.getAllBlocks(false)) {
+        if (block.isInFlyout) continue;
+        const svgRoot = (block as Blockly.BlockSvg)?.getSvgRoot?.();
         if (!svgRoot) continue;
-        const isOrphan = structured && !isActiveStructuredTopBlock(topBlock);
+        const hasParent = Boolean(block.getParent());
+        const isOrphan = !hasParent && !dragging && structured && !isActiveStructuredTopBlock(block);
         svgRoot.classList.toggle('ck-orphan-block', isOrphan);
     }
 };
@@ -1063,11 +1066,17 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
     });
     const isFlyoutPinnedRef = useRef(isFlyoutPinned);
     isFlyoutPinnedRef.current = isFlyoutPinned;
-    const [flyoutPinRect, setFlyoutPinRect] = useState<{ left: number; top: number } | null>(null);
+    const [flyoutHeaderRect, setFlyoutHeaderRect] = useState<{
+        left: number;
+        top: number;
+        width: number;
+        label: string;
+        accent: string;
+    } | null>(null);
 
     const syncFlyoutPinOverlay = useCallback((ws: Blockly.WorkspaceSvg | null | undefined) => {
         if (!ws || !stageRef.current || !blocklyDiv.current) {
-            setFlyoutPinRect(prev => (prev ? null : prev));
+            setFlyoutHeaderRect(prev => (prev ? null : prev));
             return;
         }
         const flyout = ((ws.getToolbox?.() as any)?.getFlyout?.() || ws.getFlyout?.()) as any;
@@ -1081,7 +1090,7 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
         const flyoutEl = (flyout?.svgGroup_ as SVGElement | undefined)
             || (blocklyDiv.current.querySelector('svg.blocklyFlyout') as SVGElement | null);
         if (!flyoutEl) {
-            setFlyoutPinRect(prev => (prev ? null : prev));
+            setFlyoutHeaderRect(prev => (prev ? null : prev));
             return;
         }
         const style = window.getComputedStyle(flyoutEl);
@@ -1090,18 +1099,62 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             && style.visibility !== 'hidden';
         const rect = flyoutEl.getBoundingClientRect();
         if (!visible || rect.width < 48 || rect.height < 48) {
-            setFlyoutPinRect(prev => (prev ? null : prev));
+            setFlyoutHeaderRect(prev => (prev ? null : prev));
             return;
         }
         const stageRect = stageRef.current.getBoundingClientRect();
-        const nextLeft = Math.max(8, Math.round(rect.right - stageRect.left - 36));
-        const nextTop = Math.max(8, Math.round(rect.top - stageRect.top + 8));
-        setFlyoutPinRect(prev => (
-            prev && prev.left === nextLeft && prev.top === nextTop
+        const nextLeft = Math.max(0, Math.round(rect.left - stageRect.left));
+        const nextTop = Math.max(0, Math.round(rect.top - stageRect.top));
+        const nextWidth = Math.max(120, Math.round(rect.width));
+        const selectedItem = (ws.getToolbox?.() as any)?.getSelectedItem?.();
+        let nextLabel = '';
+        let nextAccent = '#10b981';
+        try {
+            if (selectedItem && typeof selectedItem.getName === 'function') {
+                nextLabel = String(selectedItem.getName() || '').trim();
+            }
+            if (selectedItem && typeof selectedItem.getColour === 'function') {
+                const col = String(selectedItem.getColour() || '').trim();
+                if (col) nextAccent = col;
+            }
+        } catch { /* fallback to DOM */ }
+        const selectedDom = blocklyDiv.current.querySelector(
+            '.ck-blockly-toolbox-root .ck-toolbox-selected, .ck-blockly-toolbox-root .blocklyToolboxCategory[aria-selected="true"], .ck-blockly-toolbox-root .blocklyToolboxSelected'
+        ) as HTMLElement | null;
+        if (selectedDom) {
+            if (!nextLabel) {
+                nextLabel = (selectedDom.querySelector('.blocklyToolboxCategoryLabel, .blocklyTreeLabel')?.textContent || selectedDom.textContent || '').trim();
+            }
+            const accentVar = window.getComputedStyle(selectedDom).getPropertyValue('--ck-toolbox-accent').trim();
+            if (accentVar) nextAccent = accentVar;
+        }
+        setFlyoutHeaderRect(prev => (
+            prev
+                && prev.left === nextLeft
+                && prev.top === nextTop
+                && prev.width === nextWidth
+                && prev.label === nextLabel
+                && prev.accent === nextAccent
                 ? prev
-                : { left: nextLeft, top: nextTop }
+                : { left: nextLeft, top: nextTop, width: nextWidth, label: nextLabel, accent: nextAccent }
         ));
     }, []);
+
+    const closeFlyoutDrawer = useCallback(() => {
+        const ws = workspaceRef.current;
+        if (!ws) return;
+        const toolbox = ws.getToolbox?.() as any;
+        const flyout = (toolbox?.getFlyout?.() || ws.getFlyout?.()) as any;
+        try {
+            if (typeof toolbox?.clearSelection === 'function') {
+                toolbox.clearSelection();
+            }
+            if (typeof flyout?.hide === 'function') {
+                flyout.hide();
+            }
+        } catch { /* best effort */ }
+        requestAnimationFrame(() => syncFlyoutPinOverlay(workspaceRef.current));
+    }, [syncFlyoutPinOverlay]);
 
     const toggleFlyoutPin = useCallback(() => {
         setIsFlyoutPinned(prev => {
@@ -6298,8 +6351,8 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             media: '/blockly/media/',
             theme: getBlocklyVisualTheme(blocklyVisualStyle, resolvedTheme),
             grid: {
-                spacing: 20,
-                length: 3,
+                spacing: 24,
+                length: 1.5,
                 colour: '#cbd8e6',
                 snap: true,
             },
@@ -6337,6 +6390,45 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             refreshBlockBreakpointVisuals(ws, next, blockDebugSessionRef.current.pausedBlockId);
         });
         refreshToolboxCategoryStyles(ws);
+
+        // Give the Blockly flyout a compact Scratch-like scale and top headroom for the dedicated header bar.
+        const flyoutInst = ((ws.getToolbox?.() as any)?.getFlyout?.() || ws.getFlyout?.()) as any;
+        if (flyoutInst && !flyoutInst.__ckCompactPatched) {
+            flyoutInst.__ckCompactPatched = true;
+            const origGetFlyoutScale = typeof flyoutInst.getFlyoutScale === 'function'
+                ? flyoutInst.getFlyoutScale.bind(flyoutInst)
+                : () => ws.scale;
+            flyoutInst.getFlyoutScale = () => {
+                const base = Math.min(origGetFlyoutScale(), 0.84);
+                try {
+                    const contents = typeof flyoutInst.getContents === 'function' ? flyoutInst.getContents() : [];
+                    let widest = 0;
+                    for (const item of contents) {
+                        const rect = item?.getElement?.()?.getBoundingRectangle?.();
+                        if (rect && typeof rect.getWidth === 'function') {
+                            widest = Math.max(widest, rect.getWidth());
+                        }
+                    }
+                    if (widest > 380) {
+                        return Math.max(0.70, Math.min(base, 315 / widest));
+                    }
+                } catch { /* best effort */ }
+                return base;
+            };
+            if (typeof flyoutInst.layout_ === 'function') {
+                const origLayout = flyoutInst.layout_.bind(flyoutInst);
+                flyoutInst.layout_ = (contents: any, gaps: any) => {
+                    origLayout(contents, gaps);
+                    const scale = Math.max(0.65, Number(flyoutInst.getFlyoutScale?.() || 0.84));
+                    const headerShift = Math.round(40 / scale);
+                    for (const item of Array.isArray(contents) ? contents : []) {
+                        try {
+                            item?.getElement?.()?.moveBy?.(0, headerShift);
+                        } catch { /* best effort */ }
+                    }
+                };
+            }
+        }
         syncFlyoutPinOverlay(ws);
 
         // Track Blockly flyout open/close/resize to keep the green Pin button anchored top-right.
@@ -6473,7 +6565,7 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             if (evType === 'toolbox_item_select' || evType === 'click' || evType === 'drag' || evType === 'viewport_change') {
                 scheduleFlyoutPinSync();
             }
-            if (evType === 'move' || evType === 'create' || evType === 'delete' || evType === 'finished_loading') {
+            if (evType === 'move' || evType === 'create' || evType === 'delete' || evType === 'drag' || evType === 'finished_loading') {
                 syncOrphanBlockVisuals(ws);
             }
             if (e.type === 'finished_loading') {
@@ -6599,7 +6691,7 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             if (flyoutPinRaf != null) cancelAnimationFrame(flyoutPinRaf);
             flyoutMutationObserver?.disconnect();
             flyoutResizeObserver?.disconnect();
-            setFlyoutPinRect(null);
+            setFlyoutHeaderRect(null);
             editScheduler.dispose();
             codePreview.dispose();
             viewportCulling.dispose();
@@ -8719,7 +8811,7 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             {/* Main Content */}
             <div className={`ck-workspace-main flex flex-1 min-h-0 overflow-hidden min-w-0 w-full max-w-full relative z-0 ${isConfigOpen ? 'blur-[2px] opacity-90' : ''} `}>
                 <div className="ck-editing-surface">
-                <div ref={stageRef} className="ck-workspace-stage flex-1 min-w-0 min-h-0 relative bg-[#fbfcfe] overflow-hidden flex flex-col transition-colors dark:bg-[#0b1220]" data-editor-mode={sourceMode ? 'source' : 'blocks'}>
+                <div ref={stageRef} className={`ck-workspace-stage flex-1 min-w-0 min-h-0 relative bg-[#f8fafc] overflow-hidden flex flex-col transition-colors dark:bg-[#0d1321] ${flyoutHeaderRect ? 'ck-flyout-open' : ''}`} data-editor-mode={sourceMode ? 'source' : 'blocks'}>
                     <div id="ck-blocks-panel" role="tabpanel" aria-labelledby="ck-blocks-tab" className="ck-blocks-panel absolute inset-0 isolate z-0" ref={blocklyDiv} style={{ touchAction: 'none', display: sourceMode ? 'none' : undefined }} aria-hidden={sourceMode} inert={sourceMode}></div>
                     {workspaceSource && <div id="ck-source-panel" role="tabpanel" aria-labelledby="ck-source-tab" className="ck-source-panel" hidden={!sourceMode} inert={!sourceMode}><Suspense fallback={<div role="status" className="ck-source-loading">{uiText('正在准备编辑器…', 'Preparing editor…')}</div>}><WorkspaceSourcePane source={workspaceSource} onResolve={resolveProjectSource} active={sourceMode} dirty={isProjectDirty} followsBlocks={workspaceSource.code === workspaceSource.generatedBase} actionsDisabled={editorSwitchBlocked}
                         onImport={() => { void importProjectSource(); }} onExport={() => { void exportProjectSource(); }} onRegenerate={() => { void replaceSourceFromBlocks(); }} code={workspaceSource.code} documentKey={currentPath + ':' + projectLoadedRevision}
@@ -8848,28 +8940,62 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
                             </button>
                         )}
                     </div>}
-                    {!sourceMode && !unknownBlockProtection && !projectLoadSafetyError && !rendererRecoveryFailure && flyoutPinRect && (
-                        <button
-                            type="button"
-                            className={`ck-flyout-pin-btn ${isFlyoutPinned ? 'is-pinned' : ''}`}
-                            style={{ left: `${flyoutPinRect.left}px`, top: `${flyoutPinRect.top}px` }}
-                            data-ck-role="flyout-pin-toggle"
-                            aria-pressed={isFlyoutPinned}
-                            title={isFlyoutPinned
-                                ? uiText('取消固定积木栏（拖出积木或点击画布后自动收起）', 'Unpin block drawer (auto-close after dragging or clicking canvas)')
-                                : uiText('固定积木栏（拖出积木或点击画布时保持展开）', 'Pin block drawer (keep open while dragging blocks or clicking canvas)')}
-                            aria-label={isFlyoutPinned
-                                ? uiText('取消固定积木栏', 'Unpin block drawer')
-                                : uiText('固定积木栏', 'Pin block drawer')}
+                    {!sourceMode && !unknownBlockProtection && !projectLoadSafetyError && !rendererRecoveryFailure && flyoutHeaderRect && (
+                        <div
+                            className="ck-flyout-header-bar"
+                            style={{
+                                left: `${flyoutHeaderRect.left}px`,
+                                top: `${flyoutHeaderRect.top}px`,
+                                width: `${flyoutHeaderRect.width}px`,
+                            }}
+                            data-ck-role="flyout-header"
                             onPointerDown={(event) => event.stopPropagation()}
                             onMouseDown={(event) => event.stopPropagation()}
-                            onClick={(event) => {
-                                event.stopPropagation();
-                                toggleFlyoutPin();
-                            }}
                         >
-                            <Pin size={15} fill={isFlyoutPinned ? 'currentColor' : 'none'} />
-                        </button>
+                            <div className="ck-flyout-header-title">
+                                <span
+                                    className="ck-flyout-header-dot"
+                                    style={{ backgroundColor: flyoutHeaderRect.accent }}
+                                    aria-hidden="true"
+                                />
+                                <span>
+                                    {flyoutHeaderRect.label || (isBlockSearchActive ? uiText('搜索结果', 'Search Results') : uiText('积木栏', 'Blocks'))}
+                                </span>
+                            </div>
+                            <div className="ck-flyout-header-actions">
+                                <button
+                                    type="button"
+                                    className={`ck-flyout-pin-btn ${isFlyoutPinned ? 'is-pinned' : ''}`}
+                                    data-ck-role="flyout-pin-toggle"
+                                    aria-pressed={isFlyoutPinned}
+                                    title={isFlyoutPinned
+                                        ? uiText('取消固定积木栏（拖出积木或点击画布后自动收起）', 'Unpin block drawer (auto-close after dragging or clicking canvas)')
+                                        : uiText('固定积木栏（拖出积木或点击画布时保持展开）', 'Pin block drawer (keep open while dragging blocks or clicking canvas)')}
+                                    aria-label={isFlyoutPinned
+                                        ? uiText('取消固定积木栏', 'Unpin block drawer')
+                                        : uiText('固定积木栏', 'Pin block drawer')}
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        toggleFlyoutPin();
+                                    }}
+                                >
+                                    <Pin size={14} fill={isFlyoutPinned ? 'currentColor' : 'none'} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className="ck-flyout-close-btn"
+                                    data-ck-role="flyout-close"
+                                    title={uiText('收起积木栏', 'Close block drawer')}
+                                    aria-label={uiText('收起积木栏', 'Close block drawer')}
+                                    onClick={(event) => {
+                                        event.stopPropagation();
+                                        closeFlyoutDrawer();
+                                    }}
+                                >
+                                    <X size={14} />
+                                </button>
+                            </div>
+                        </div>
                     )}
                     {toolboxLoading && !sourceMode && (
                         <div className="absolute top-2 left-1/2 -translate-x-1/2 z-30 bg-white/90 backdrop-blur-sm shadow-md rounded-full px-4 py-1.5 flex items-center gap-2 text-xs text-slate-500 border border-slate-200 animate-in fade-in duration-200 dark:border-slate-700 dark:bg-slate-900/90 dark:text-slate-400">

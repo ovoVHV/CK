@@ -2,7 +2,22 @@ export const BLOCKLY_VISUAL_STYLE_STORAGE_KEY = 'ck_blockly_visual_style';
 
 // Visual skins deliberately share one renderer.  These ids describe paint
 // treatment only; they are not renderer/serialization versions.
-export type BlocklyVisualStyle = 'original' | 'pastel' | 'arcade' | 'sticker' | 'neon' | 'mono';
+export type BlocklyVisualStyle =
+    | 'original'
+    | 'pastel'
+    | 'arcade'
+    | 'sticker'
+    | 'neon'
+    | 'mono'
+    | 'blueprint'
+    | 'glass'
+    | 'cyber'
+    | 'forest'
+    | 'sunset'
+    | 'candy'
+    | 'prism'
+    | 'aurora'
+    | 'ember';
 export type BlocklyRendererName = 'thrasos';
 
 export interface BlocklyVisualStyleStorageLike {
@@ -61,10 +76,89 @@ export const BLOCKLY_VISUAL_STYLE_OPTIONS: readonly BlocklyVisualStyleOption[] =
         shortLabel: '灰阶',
         description: '低干扰灰阶配色，适合专注阅读代码',
     },
+    {
+        id: 'blueprint',
+        renderer: 'thrasos',
+        label: '工程蓝图',
+        shortLabel: '蓝图',
+        description: '深海蓝底配制图细线网格，硬核硬件工程质感',
+    },
+    {
+        id: 'glass',
+        renderer: 'thrasos',
+        label: '磨砂玻璃',
+        shortLabel: '玻璃',
+        description: '通透柔光高光质感与细腻白边，清爽现代',
+    },
+    {
+        id: 'cyber',
+        renderer: 'thrasos',
+        label: '赛博矩阵',
+        shortLabel: '赛博',
+        description: '深曜石扫描线配电光高对比描边，暗黑极客风',
+    },
+    {
+        id: 'forest',
+        renderer: 'thrasos',
+        label: '森系苔藓',
+        shortLabel: '森系',
+        description: '低饱和抹茶、松青与暖砂护眼配色，久看轻松',
+    },
+    {
+        id: 'sunset',
+        renderer: 'thrasos',
+        label: '日落晚霞',
+        shortLabel: '晚霞',
+        description: '暖珊瑚、琥珀金与暮紫渐变，温暖富有活力',
+    },
+    {
+        id: 'candy',
+        renderer: 'thrasos',
+        label: '奶油马卡龙',
+        shortLabel: '马卡龙',
+        description: '明亮轻盈的奶油糖果色与柔和白边，生动讨喜',
+    },
+    {
+        id: 'prism',
+        renderer: 'thrasos',
+        label: '幻彩流光',
+        shortLabel: '流光',
+        description: '全画布同步流动的 RGB 炫彩光边与呼吸光晕，电竞感拉满',
+    },
+    {
+        id: 'aurora',
+        renderer: 'thrasos',
+        label: '极光流萤',
+        shortLabel: '极光',
+        description: '冰蓝、翠青与暮紫缓缓流淌的极光动态光效，梦幻耐看',
+    },
+    {
+        id: 'ember',
+        renderer: 'thrasos',
+        label: '脉冲星火',
+        shortLabel: '星火',
+        description: '暗曜石体配流动金橙电流光边，硬件通电科技质感',
+    },
 ] as const;
 
 export const normalizeBlocklyVisualStyle = (value: unknown): BlocklyVisualStyle => {
-    if (value === 'original' || value === 'pastel' || value === 'arcade' || value === 'sticker' || value === 'neon' || value === 'mono') return value;
+    if (
+        value === 'original'
+        || value === 'pastel'
+        || value === 'arcade'
+        || value === 'sticker'
+        || value === 'neon'
+        || value === 'mono'
+        || value === 'blueprint'
+        || value === 'glass'
+        || value === 'cyber'
+        || value === 'forest'
+        || value === 'sunset'
+        || value === 'candy'
+        || value === 'prism'
+        || value === 'aurora'
+        || value === 'ember'
+    ) return value;
 
     // Migrate the first renderer-oriented preference set into visual-only
     // skins.  The workspace always keeps CK's Thrasos geometry now.
