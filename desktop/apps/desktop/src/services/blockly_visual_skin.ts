@@ -269,6 +269,30 @@ const isDynamicGlowSkin = (style: BlocklyVisualStyle): style is DynamicGlowSkin 
     style === 'prism' || style === 'aurora' || style === 'ember'
 );
 
+const flowGradientVector = (kind: 'body' | 'stroke'): readonly [number, number] => (
+    kind === 'body' ? [420, 210] : [320, 160]
+);
+
+const flowGradientDuration = (style: DynamicGlowSkin, kind: 'body' | 'stroke'): string => (
+    kind === 'body'
+        ? (style === 'aurora' ? '6.8s' : style === 'ember' ? '4.2s' : '5.0s')
+        : (style === 'aurora' ? '5.4s' : style === 'ember' ? '3.2s' : '3.8s')
+);
+
+const createFlowGradientAnimation = (style: DynamicGlowSkin, kind: 'body' | 'stroke'): SVGElement => {
+    const [dx, dy] = flowGradientVector(kind);
+    const anim = document.createElementNS(SVG_NAMESPACE, 'animateTransform');
+    anim.setAttribute('attributeName', 'gradientTransform');
+    anim.setAttribute('type', 'translate');
+    anim.setAttribute('from', '0 0');
+    // Translate by the exact gradient vector (dx, dy) so Δt = (dx²+dy²)/(dx²+dy²) = 1.0
+    // with spreadMethod="repeat" — 100% seamless infinite marquee with zero wrap jump.
+    anim.setAttribute('to', `${dx} ${dy}`);
+    anim.setAttribute('dur', flowGradientDuration(style, kind));
+    anim.setAttribute('repeatCount', 'indefinite');
+    return anim;
+};
+
 const ensureAnimatedFlowGradient = (
     svg: SVGSVGElement | null | undefined,
     style: DynamicGlowSkin,
@@ -282,19 +306,7 @@ const ensureAnimatedFlowGradient = (
     if (existing) {
         const existingAnim = existing.querySelector('animateTransform');
         if (shouldAnimate && !existingAnim) {
-            const anim = document.createElementNS(SVG_NAMESPACE, 'animateTransform');
-            anim.setAttribute('attributeName', 'gradientTransform');
-            anim.setAttribute('type', 'translate');
-            anim.setAttribute('from', '0 0');
-            anim.setAttribute('to', kind === 'body' ? '960 0' : '720 0');
-            anim.setAttribute(
-                'dur',
-                kind === 'body'
-                    ? (style === 'aurora' ? '7.2s' : style === 'ember' ? '4.2s' : '5.2s')
-                    : (style === 'aurora' ? '6.2s' : style === 'ember' ? '3.4s' : '4.0s'),
-            );
-            anim.setAttribute('repeatCount', 'indefinite');
-            existing.appendChild(anim);
+            existing.appendChild(createFlowGradientAnimation(style, kind));
         } else if (!shouldAnimate && existingAnim) {
             existingAnim.remove();
         }
@@ -302,15 +314,16 @@ const ensureAnimatedFlowGradient = (
         return `url(#${id})`;
     }
 
+    const [dx, dy] = flowGradientVector(kind);
     const defs = skinDefs(svg);
     const gradient = document.createElementNS(SVG_NAMESPACE, 'linearGradient');
     gradient.setAttribute('id', id);
     gradient.setAttribute('gradientUnits', 'userSpaceOnUse');
     gradient.setAttribute('x1', '0');
     gradient.setAttribute('y1', '0');
-    gradient.setAttribute('x2', kind === 'body' ? '480' : '360');
-    gradient.setAttribute('y2', kind === 'body' ? '240' : '120');
-    gradient.setAttribute('spreadMethod', 'reflect');
+    gradient.setAttribute('x2', String(dx));
+    gradient.setAttribute('y2', String(dy));
+    gradient.setAttribute('spreadMethod', 'repeat');
     gradient.setAttribute('data-ck-animated', shouldAnimate ? 'true' : 'false');
 
     const stops: ReadonlyArray<readonly [string, string]> = kind === 'body'
@@ -326,16 +339,16 @@ const ensureAnimatedFlowGradient = (
             : style === 'aurora'
                 ? [
                     ['0%', '#0e4f66'],
-                    ['28%', '#0b5944'],
-                    ['56%', '#2e3b87'],
-                    ['82%', '#5b267d'],
+                    ['25%', '#0b5944'],
+                    ['50%', '#2e3b87'],
+                    ['75%', '#5b267d'],
                     ['100%', '#0e4f66'],
                 ]
                 : [
                     ['0%', '#7c2d12'],
-                    ['28%', '#9a2415'],
-                    ['56%', '#7f1435'],
-                    ['82%', '#581c45'],
+                    ['25%', '#9a2415'],
+                    ['50%', '#7f1435'],
+                    ['75%', '#581c45'],
                     ['100%', '#7c2d12'],
                 ])
         : (style === 'prism'
@@ -350,16 +363,16 @@ const ensureAnimatedFlowGradient = (
             : style === 'aurora'
                 ? [
                     ['0%', '#22d3ee'],
-                    ['28%', '#34d399'],
-                    ['58%', '#818cf8'],
-                    ['82%', '#c084fc'],
+                    ['25%', '#34d399'],
+                    ['50%', '#818cf8'],
+                    ['75%', '#c084fc'],
                     ['100%', '#22d3ee'],
                 ]
                 : [
                     ['0%', '#fbbf24'],
-                    ['28%', '#fb923c'],
-                    ['56%', '#f43f5e'],
-                    ['82%', '#f97316'],
+                    ['25%', '#fb923c'],
+                    ['50%', '#f43f5e'],
+                    ['75%', '#f97316'],
                     ['100%', '#fbbf24'],
                 ]);
 
@@ -368,19 +381,7 @@ const ensureAnimatedFlowGradient = (
     }
 
     if (shouldAnimate) {
-        const anim = document.createElementNS(SVG_NAMESPACE, 'animateTransform');
-        anim.setAttribute('attributeName', 'gradientTransform');
-        anim.setAttribute('type', 'translate');
-        anim.setAttribute('from', '0 0');
-        anim.setAttribute('to', kind === 'body' ? '960 0' : '720 0');
-        anim.setAttribute(
-            'dur',
-            kind === 'body'
-                ? (style === 'aurora' ? '7.2s' : style === 'ember' ? '4.2s' : '5.2s')
-                : (style === 'aurora' ? '6.2s' : style === 'ember' ? '3.4s' : '4.0s'),
-        );
-        anim.setAttribute('repeatCount', 'indefinite');
-        gradient.appendChild(anim);
+        gradient.appendChild(createFlowGradientAnimation(style, kind));
     }
 
     defs.appendChild(gradient);

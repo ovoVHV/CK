@@ -4664,21 +4664,21 @@ body {
 .ck-workspace-shell[data-ck-blockly-skin='prism'] .blocklyFlyout .blocklyBlock:not(.blocklyInsertionMarker):not(.blocklyShadow) > .blocklyPath {
     stroke: var(--ck-block-skin-stroke, #00d2ff) !important;
     stroke-width: 2.15px !important;
-    animation: ckPrismGlow 4.2s ease-in-out infinite;
+    animation: ckPrismGlow 5.0s linear infinite;
 }
 
 .ck-workspace-shell[data-ck-blockly-skin='aurora'] .blocklyBlock:not(.blocklyInsertionMarker):not(.blocklyShadow):not(.blocklySelected):not(.blocklyHighlighted):not(.ck-block-compile-error):not(.ck-block-has-breakpoint) > .blocklyPath,
 .ck-workspace-shell[data-ck-blockly-skin='aurora'] .blocklyFlyout .blocklyBlock:not(.blocklyInsertionMarker):not(.blocklyShadow) > .blocklyPath {
     stroke: var(--ck-block-skin-stroke, #34d399) !important;
     stroke-width: 2px !important;
-    animation: ckAuroraGlow 6.5s ease-in-out infinite;
+    animation: ckAuroraGlow 6.8s linear infinite;
 }
 
 .ck-workspace-shell[data-ck-blockly-skin='ember'] .blocklyBlock:not(.blocklyInsertionMarker):not(.blocklyShadow):not(.blocklySelected):not(.blocklyHighlighted):not(.ck-block-compile-error):not(.ck-block-has-breakpoint) > .blocklyPath,
 .ck-workspace-shell[data-ck-blockly-skin='ember'] .blocklyFlyout .blocklyBlock:not(.blocklyInsertionMarker):not(.blocklyShadow) > .blocklyPath {
     stroke: var(--ck-block-skin-stroke, #fb923c) !important;
     stroke-width: 2.1px !important;
-    animation: ckEmberGlow 3.6s ease-in-out infinite;
+    animation: ckEmberGlow 4.2s linear infinite;
 }
 
 .ck-workspace-shell[data-ck-blockly-skin='prism'] {
@@ -4703,20 +4703,20 @@ body {
 }
 
 .ck-skin-swatch-prism {
-    background: linear-gradient(120deg, #ff3d81, #ff9e00, #00f5a0, #00d2ff, #a855f7, #ff3d81);
-    background-size: 200% 200%;
+    background: linear-gradient(90deg, #ff3d81, #ff9e00, #00f5a0, #00d2ff, #a855f7, #ff3d81);
+    background-size: 200% 100%;
     animation: ckSwatchRainbowFlow 3.5s linear infinite;
 }
 
 .ck-skin-swatch-aurora {
-    background: linear-gradient(120deg, #06b6d4, #34d399, #818cf8, #c084fc, #06b6d4);
-    background-size: 200% 200%;
+    background: linear-gradient(90deg, #06b6d4, #34d399, #818cf8, #c084fc, #06b6d4);
+    background-size: 200% 100%;
     animation: ckSwatchRainbowFlow 5.2s linear infinite;
 }
 
 .ck-skin-swatch-ember {
-    background: linear-gradient(120deg, #fbbf24, #f97316, #f43f5e, #fb923c, #fbbf24);
-    background-size: 200% 200%;
+    background: linear-gradient(90deg, #fbbf24, #f97316, #f43f5e, #fb923c, #fbbf24);
+    background-size: 200% 100%;
     animation: ckSwatchRainbowFlow 3.2s linear infinite;
 }
 

@@ -326,3 +326,26 @@ test('underscored BLE and RF24 blocks keep one consistent network skin colour an
         assert.equal(skin.applyBlocklyVisualSkinToRoots([root], 'sticker'), 0);
     });
 });
+
+test('dynamic flow skins translate by exact gradient vector with repeat spread for seamless marquee', () => {
+    for (const style of ['prism', 'aurora', 'ember']) {
+        withSvgDom('<svg xmlns="http://www.w3.org/2000/svg"><g class="blocklyBlock"><path class="blocklyPath" fill="#2563eb"/></g></svg>', document => {
+            const root = document.querySelector('.blocklyBlock');
+            assert.equal(skin.applyBlocklyVisualSkinToRoots([root], style), 1);
+            const gradients = [...document.querySelectorAll('linearGradient')].filter(g => g.id.includes(`-${style}-flow-`));
+            assert.equal(gradients.length, 2, `${style} must create shared body and stroke flow gradients`);
+            for (const g of gradients) {
+                assert.equal(g.getAttribute('spreadMethod'), 'repeat', `${style} ${g.id} must repeat seamlessly`);
+                const dx = Number(g.getAttribute('x2')) - Number(g.getAttribute('x1'));
+                const dy = Number(g.getAttribute('y2')) - Number(g.getAttribute('y1'));
+                const anim = g.querySelector('animateTransform');
+                assert.ok(anim, `${style} ${g.id} must animate gradientTransform`);
+                assert.equal(anim.getAttribute('from'), '0 0');
+                assert.equal(anim.getAttribute('to'), `${dx} ${dy}`, `${style} ${g.id} translation must equal (dx, dy) so period Δt === 1.0`);
+                const stops = [...g.querySelectorAll('stop')];
+                assert.ok(stops.length >= 5);
+                assert.equal(stops[0].getAttribute('stop-color'), stops[stops.length - 1].getAttribute('stop-color'), `${style} ${g.id} 0% and 100% stops must match`);
+            }
+        });
+    }
+});
