@@ -1,0 +1,5 @@
+CK LAB V1.0.72
+
+- 修复从大型多库仓库安装源码积木库时报错 Package archive has too many entries: > 5000 的问题：Monorepo 子目录安装改为按目标子库独立统计文件配额与局部解压，且 Gitee 源码子库优先走局部树 + 12 路并发 Raw 秒装
+- 大幅提速 Gitee / GitHub 云端源码库列表加载：优先单次请求读取仓库根索引 registry.json，并在回退全仓树扫描时改为 16 路并发拉取，保持库卡片图标与厂商标识显示
+- 双端云端库新增并完善 Emakefun 智能模块适配库（含 BMP280、TCS34725、QMC5883L、DS1302/1307、MP3、I2S 功放/麦克风、PDM 麦克风、ESP8266/ESP32-C2 MQTT、I2C 级联、RFID/PN532、RFX1、小智 AI 语音助手）

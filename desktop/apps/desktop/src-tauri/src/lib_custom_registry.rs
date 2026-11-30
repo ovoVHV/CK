@@ -1,11 +1,12 @@
 use crate::package_quality::{
     PackageQualityReport, base_fqbn_scope, hash_package_contents,
-    read_quality_report_with_integrity, resolve_contained_existing_subdir,
+    read_quality_report_with_integrity,
     runtime_quality_report_is_trusted, runtime_quality_report_is_trusted_for_package,
     safe_relative_path, valid_package_id as quality_package_id, valid_semver,
-    validate_local_package_tree, write_quality_report,
+    validate_and_extract_zip_package, validate_local_package_tree, write_quality_report,
 };
 use crate::runtime_trust::{RuntimeActivationInfo, runtime_activation_for_package};
+use futures_util::stream::{self, StreamExt};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::Write;
@@ -99,12 +100,6 @@ fn install_library_from_zip_into(
     let file = fs::File::open(zip_path).map_err(|e| format!("Failed to open zip: {}", e))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("Invalid zip archive: {}", e))?;
-    crate::package_quality::validate_zip_archive(
-        &mut archive,
-        MAX_LIBRARY_ARCHIVE_FILES,
-        MAX_LIBRARY_ARCHIVE_FILE_BYTES,
-        MAX_LIBRARY_ARCHIVE_BYTES,
-    )?;
 
     // Resolve Path
     if !quality_package_id(library_scope_id, false) {
@@ -121,28 +116,23 @@ fn install_library_from_zip_into(
     fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
 
     let res = (|| -> Result<String, String> {
-        archive
-            .extract(&temp_dir)
-            .map_err(|e| format!("Extraction failed: {}", e))?;
+        let extracted_subfolder = validate_and_extract_zip_package(
+            &mut archive,
+            subfolder.as_deref(),
+            &temp_dir,
+            MAX_LIBRARY_ARCHIVE_FILES,
+            MAX_LIBRARY_ARCHIVE_FILE_BYTES,
+            MAX_LIBRARY_ARCHIVE_BYTES,
+        )?;
 
-        let extract_root = resolve_zip_extract_root(&temp_dir)?;
-        let board_manifest_roots = discover_board_manifest_roots(&extract_root);
-
-        // Find library.json
         let mut final_source = temp_dir.clone();
-
-        // If specific subfolder requested (e.g. for Monorepo via GitHub Zipball)
-        if let Some(sub) = subfolder {
-            let specific_path = resolve_contained_existing_subdir(&extract_root, &sub)?;
-            if specific_path.join("library.json").is_file() {
-                final_source = specific_path;
-            } else {
-                return Err(format!(
-                    "Subfolder '{}' not found or missing library.json",
-                    sub
-                ));
-            }
+        let board_manifest_roots = if let Some(pkg_dir) = extracted_subfolder {
+            final_source = pkg_dir;
+            Vec::new()
         } else {
+            let extract_root = resolve_zip_extract_root(&temp_dir)?;
+            let roots = discover_board_manifest_roots(&extract_root);
+
             // Normal Discovery Logic (Root or First-Level)
             if temp_dir.join("library.json").exists() {
                 final_source = temp_dir.clone();
@@ -157,7 +147,8 @@ fn install_library_from_zip_into(
                     }
                 }
             }
-        }
+            roots
+        };
 
         let found_json = final_source.join("library.json").exists();
 
@@ -387,6 +378,304 @@ fn resolve_repo_relative_image_url(
     ))
 }
 
+fn resolve_index_relative_image_url(
+    parent_dir: &str,
+    declared: Option<&str>,
+    raw_base_url: &str,
+) -> Option<String> {
+    let clean_rel = crate::board_vendor_logo::sanitize_relative_image_path(declared?)?;
+    let repo_rel = if parent_dir.is_empty() {
+        clean_rel.to_string()
+    } else {
+        format!("{}/{}", parent_dir, clean_rel)
+    };
+    Some(format!(
+        "{}/{}",
+        raw_base_url.trim_end_matches('/'),
+        encode_url_path_segments(&repo_rel)
+    ))
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum RepoHost {
+    Gitee,
+    GitHub,
+}
+
+impl RepoHost {
+    fn raw_base_url(self, owner: &str, repo: &str, branch: &str) -> String {
+        match self {
+            RepoHost::Gitee => format!("https://gitee.com/{}/{}/raw/{}", owner, repo, branch),
+            RepoHost::GitHub => format!(
+                "https://raw.githubusercontent.com/{}/{}/{}",
+                owner, repo, branch
+            ),
+        }
+    }
+
+    fn raw_url(self, owner: &str, repo: &str, branch: &str, path: &str) -> String {
+        format!(
+            "{}/{}",
+            self.raw_base_url(owner, repo, branch),
+            encode_url_path_segments(path.trim_start_matches('/'))
+        )
+    }
+
+    fn repo_api_url(self, owner: &str, repo: &str) -> String {
+        match self {
+            RepoHost::Gitee => format!("https://gitee.com/api/v5/repos/{}/{}", owner, repo),
+            RepoHost::GitHub => format!("https://api.github.com/repos/{}/{}", owner, repo),
+        }
+    }
+
+    fn tree_api_url(self, owner: &str, repo: &str, branch: &str) -> String {
+        match self {
+            RepoHost::Gitee => format!(
+                "https://gitee.com/api/v5/repos/{}/{}/git/trees/{}?recursive=1",
+                owner, repo, branch
+            ),
+            RepoHost::GitHub => format!(
+                "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
+                owner, repo, branch
+            ),
+        }
+    }
+
+    fn package_install_url(
+        self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        subdir: Option<&str>,
+    ) -> String {
+        match self {
+            RepoHost::Gitee => match subdir {
+                Some(sub) => format!("gitee-raw://{}/{}/{}#{}", owner, repo, branch, sub),
+                None => format!("gitee-raw://{}/{}/{}", owner, repo, branch),
+            },
+            RepoHost::GitHub => {
+                let base = format!(
+                    "https://api.github.com/repos/{}/{}/zipball/{}",
+                    owner, repo, branch
+                );
+                match subdir {
+                    Some(sub) => format!("{}#subdir={}", base, sub),
+                    None => base,
+                }
+            }
+        }
+    }
+}
+
+fn build_registry_entry_from_manifest(
+    lib_json: &serde_json::Value,
+    host: RepoHost,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    subdir: Option<&str>,
+    tree_blobs: Option<&HashSet<String>>,
+) -> serde_json::Value {
+    let parent_dir = subdir.unwrap_or("");
+    let raw_base = host.raw_base_url(owner, repo, branch);
+    let fallback_name = subdir
+        .and_then(|p| Path::new(p).file_name().and_then(|s| s.to_str()))
+        .unwrap_or(repo)
+        .to_string();
+
+    let name = lib_json["name"]
+        .as_str()
+        .unwrap_or(&fallback_name)
+        .to_string();
+    let id = lib_json["id"]
+        .as_str()
+        .unwrap_or(&fallback_name)
+        .to_string();
+    let ver = lib_json["version"].as_str().unwrap_or("1.0.0").to_string();
+    let desc = lib_json["description"]
+        .as_str()
+        .or_else(|| lib_json["sentence"].as_str())
+        .unwrap_or("Library from source")
+        .to_string();
+    let author = lib_json["author"].as_str().unwrap_or(owner).to_string();
+    let vendor = extract_optional_manifest_str(lib_json, "vendor");
+    let icon_declared = extract_optional_manifest_str(lib_json, "icon");
+    let vendor_logo_declared = extract_optional_manifest_str(lib_json, "vendor_logo");
+    let (icon_url, vendor_logo_url) = match tree_blobs {
+        Some(blobs) => (
+            resolve_repo_relative_image_url(blobs, parent_dir, icon_declared.as_deref(), &raw_base),
+            resolve_repo_relative_image_url(blobs, parent_dir, vendor_logo_declared.as_deref(), &raw_base),
+        ),
+        None => (
+            resolve_index_relative_image_url(parent_dir, icon_declared.as_deref(), &raw_base),
+            resolve_index_relative_image_url(parent_dir, vendor_logo_declared.as_deref(), &raw_base),
+        ),
+    };
+    let architectures = parse_architectures_from_library_json(lib_json);
+    let url = lib_json["url"]
+        .as_str()
+        .filter(|u| !u.trim().is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| host.package_install_url(owner, repo, branch, subdir));
+
+    serde_json::json!({
+        "id": id,
+        "name": name,
+        "version": ver,
+        "author": author,
+        "vendor": vendor,
+        "vendor_logo_url": vendor_logo_url,
+        "icon_url": icon_url,
+        "description": desc,
+        "url": url,
+        "icon": icon_url.clone().unwrap_or_default(),
+        "architectures": architectures
+    })
+}
+
+fn rewrite_registry_index_payload(
+    raw_text: &str,
+    host: RepoHost,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(strip_utf8_bom(raw_text)).ok()?;
+    let items = parsed["libraries"].as_array()?;
+    if items.is_empty() {
+        return None;
+    }
+    let normalized: Vec<serde_json::Value> = items
+        .iter()
+        .map(|item| {
+            let subdir = item["subdir"]
+                .as_str()
+                .map(|s| s.trim_matches('/'))
+                .filter(|s| !s.is_empty());
+            build_registry_entry_from_manifest(item, host, owner, repo, branch, subdir, None)
+        })
+        .collect();
+    Some(serde_json::json!({ "libraries": normalized }).to_string())
+}
+
+async fn try_fetch_registry_index(
+    client: &reqwest::Client,
+    host: RepoHost,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> Option<String> {
+    let index_url = host.raw_url(owner, repo, branch, "registry.json");
+    let resp = client.get(&index_url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let text = resp.text().await.ok()?;
+    rewrite_registry_index_payload(&text, host, owner, repo, branch)
+}
+
+async fn discover_monorepo_manifests_concurrently(
+    client: &reqwest::Client,
+    host: RepoHost,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+) -> (Vec<serde_json::Value>, bool) {
+    let tree_url = host.tree_api_url(owner, repo, branch);
+    let Ok(tree_resp) = client.get(&tree_url).send().await else {
+        return (Vec::new(), false);
+    };
+    if !tree_resp.status().is_success() {
+        return (Vec::new(), false);
+    }
+    let Ok(tree_json) = tree_resp.json::<serde_json::Value>().await else {
+        return (Vec::new(), false);
+    };
+    let Some(tree_arr) = tree_json["tree"].as_array() else {
+        return (Vec::new(), false);
+    };
+
+    let tree_blobs: HashSet<String> = tree_arr
+        .iter()
+        .filter_map(|node| {
+            if node["type"].as_str() != Some("blob") {
+                return None;
+            }
+            node["path"].as_str().map(str::to_string)
+        })
+        .collect();
+
+    let mut board_roots: Vec<String> = tree_blobs
+        .iter()
+        .filter(|path| path.ends_with("board.json"))
+        .map(|path| {
+            Path::new(path)
+                .parent()
+                .and_then(|p| p.to_str())
+                .unwrap_or("")
+                .trim_matches('/')
+                .replace('\\', "/")
+        })
+        .collect();
+    board_roots.sort();
+    board_roots.dedup();
+    let has_board_package = !board_roots.is_empty();
+
+    let mut seen_manifest_paths = HashSet::new();
+    let mut targets: Vec<(Option<String>, String)> = Vec::new();
+    for path in &tree_blobs {
+        if !path.ends_with("library.json") {
+            continue;
+        }
+        let parent = Path::new(path)
+            .parent()
+            .and_then(|p| p.to_str())
+            .unwrap_or("")
+            .trim_matches('/')
+            .replace('\\', "/");
+        let inside_board_package = board_roots.iter().any(|root| {
+            root.is_empty() || parent == *root || parent.starts_with(&format!("{}/", root))
+        });
+        if inside_board_package || !seen_manifest_paths.insert(path.clone()) {
+            continue;
+        }
+        let parent_opt = if parent.is_empty() { None } else { Some(parent) };
+        targets.push((parent_opt, host.raw_url(owner, repo, branch, path)));
+    }
+
+    let blobs_ref = &tree_blobs;
+    let mut manifest_libraries: Vec<serde_json::Value> = stream::iter(targets.into_iter().map(
+        |(parent_opt, raw_url)| async move {
+            let lib_resp = client.get(&raw_url).send().await.ok()?;
+            if !lib_resp.status().is_success() {
+                return None;
+            }
+            let lib_text = lib_resp.text().await.ok()?;
+            let lib_json = serde_json::from_str::<serde_json::Value>(strip_utf8_bom(&lib_text)).ok()?;
+            Some(build_registry_entry_from_manifest(
+                &lib_json,
+                host,
+                owner,
+                repo,
+                branch,
+                parent_opt.as_deref(),
+                Some(blobs_ref),
+            ))
+        },
+    ))
+    .buffer_unordered(16)
+    .filter_map(|item| async move { item })
+    .collect()
+    .await;
+
+    manifest_libraries.sort_by(|a, b| {
+        let ka = a["id"].as_str().unwrap_or("");
+        let kb = b["id"].as_str().unwrap_or("");
+        ka.cmp(kb)
+    });
+    (manifest_libraries, has_board_package)
+}
+
 // --- Commands ---
 
 #[tauri::command]
@@ -408,7 +697,6 @@ pub async fn fetch_custom_registry(
     let use_gitee = provider == "gitee" || (auto_mode && url.contains("gitee.com"));
 
     if use_gitee {
-        // Parse "https://gitee.com/owner/repo(.git)"
         let clean_url = url.trim_end_matches(".git");
         let parts: Vec<&str> = clean_url.split("gitee.com/").collect();
         if parts.len() < 2 {
@@ -421,8 +709,11 @@ pub async fn fetch_custom_registry(
         let owner = path_parts[0];
         let repo = path_parts[1];
 
-        // 1) Resolve default branch
-        let api_url = format!("https://gitee.com/api/v5/repos/{}/{}", owner, repo);
+        if let Some(fast) = try_fetch_registry_index(&client, RepoHost::Gitee, owner, repo, "master").await {
+            return Ok(fast);
+        }
+
+        let api_url = RepoHost::Gitee.repo_api_url(owner, repo);
         let mut default_branch = "master".to_string();
         if let Ok(resp) = client.get(&api_url).send().await {
             if resp.status().is_success() {
@@ -433,185 +724,22 @@ pub async fn fetch_custom_registry(
                 }
             }
         }
-
-        // 2) Recursive tree scan (monorepo support)
-        let tree_url = format!(
-            "https://gitee.com/api/v5/repos/{}/{}/git/trees/{}?recursive=1",
-            owner, repo, default_branch
-        );
-
-        let mut manifest_libraries = Vec::new();
-        let mut has_board_package = false;
-
-        if let Ok(tree_resp) = client.get(&tree_url).send().await {
-            if tree_resp.status().is_success() {
-                if let Ok(tree_json) = tree_resp.json::<serde_json::Value>().await {
-                    if let Some(tree_arr) = tree_json["tree"].as_array() {
-                        let mut board_roots: Vec<String> = tree_arr
-                            .iter()
-                            .filter_map(|node| {
-                                if node["type"].as_str() != Some("blob") {
-                                    return None;
-                                }
-                                let path = node["path"].as_str()?;
-                                if !path.ends_with("board.json") {
-                                    return None;
-                                }
-                                let parent = std::path::Path::new(path)
-                                    .parent()
-                                    .and_then(|p| p.to_str())
-                                    .unwrap_or("")
-                                    .trim_matches('/')
-                                    .replace('\\', "/");
-                                Some(parent)
-                            })
-                            .collect();
-                        board_roots.sort();
-                        board_roots.dedup();
-                        has_board_package = !board_roots.is_empty();
-
-                        let tree_blobs: std::collections::HashSet<String> = tree_arr
-                            .iter()
-                            .filter_map(|node| {
-                                (node["type"].as_str() == Some("blob"))
-                                    .then(|| node["path"].as_str())
-                                    .flatten()
-                                    .map(|p| p.trim_matches('/').replace('\\', "/"))
-                            })
-                            .collect();
-                        let raw_base = format!(
-                            "https://gitee.com/{}/{}/raw/{}",
-                            owner, repo, default_branch
-                        );
-
-                        let mut seen_manifest_paths = std::collections::HashSet::new();
-                        for node in tree_arr {
-                            if node["type"].as_str() != Some("blob") {
-                                continue;
-                            }
-                            let Some(path) = node["path"].as_str() else {
-                                continue;
-                            };
-                            if !path.ends_with("library.json") {
-                                continue;
-                            }
-
-                            let parent = std::path::Path::new(path)
-                                .parent()
-                                .and_then(|p| p.to_str())
-                                .unwrap_or("")
-                                .trim_matches('/')
-                                .replace('\\', "/");
-
-                            let inside_board_package = board_roots.iter().any(|root| {
-                                root.is_empty()
-                                    || parent == *root
-                                    || parent.starts_with(&format!("{}/", root))
-                            });
-                            if inside_board_package {
-                                continue;
-                            }
-
-                            if !seen_manifest_paths.insert(path.to_string()) {
-                                continue;
-                            }
-
-                            let raw_url = format!(
-                                "https://gitee.com/{}/{}/raw/{}/{}",
-                                owner, repo, default_branch, path
-                            );
-                            let lib_resp = match client.get(&raw_url).send().await {
-                                Ok(v) => v,
-                                Err(_) => continue,
-                            };
-                            if !lib_resp.status().is_success() {
-                                continue;
-                            }
-                            let lib_text = match lib_resp.text().await {
-                                Ok(v) => v,
-                                Err(_) => continue,
-                            };
-                            let lib_json = match serde_json::from_str::<serde_json::Value>(
-                                strip_utf8_bom(&lib_text),
-                            ) {
-                                Ok(v) => v,
-                                Err(_) => continue,
-                            };
-
-                            let parent_opt = if parent.is_empty() {
-                                None
-                            } else {
-                                Some(parent.clone())
-                            };
-                            let fallback_name = if let Some(p) = &parent_opt {
-                                std::path::Path::new(p)
-                                    .file_name()
-                                    .and_then(|s| s.to_str())
-                                    .unwrap_or(repo)
-                                    .to_string()
-                            } else {
-                                repo.to_string()
-                            };
-
-                            let name = lib_json["name"]
-                                .as_str()
-                                .unwrap_or(&fallback_name)
-                                .to_string();
-                            let id = lib_json["id"]
-                                .as_str()
-                                .unwrap_or(&fallback_name)
-                                .to_string();
-                            let ver = lib_json["version"].as_str().unwrap_or("1.0.0").to_string();
-                            let desc = lib_json["description"]
-                                .as_str()
-                                .or_else(|| lib_json["sentence"].as_str())
-                                .unwrap_or("Library from source")
-                                .to_string();
-                            let author = lib_json["author"].as_str().unwrap_or(owner).to_string();
-                            let vendor = extract_optional_manifest_str(&lib_json, "vendor");
-                            let icon_url = resolve_repo_relative_image_url(
-                                &tree_blobs,
-                                &parent,
-                                extract_optional_manifest_str(&lib_json, "icon").as_deref(),
-                                &raw_base,
-                            );
-                            let vendor_logo_url = resolve_repo_relative_image_url(
-                                &tree_blobs,
-                                &parent,
-                                extract_optional_manifest_str(&lib_json, "vendor_logo").as_deref(),
-                                &raw_base,
-                            );
-                            let architectures = parse_architectures_from_library_json(&lib_json);
-
-                            // Keep the repository locator; installation tries ZIP first,
-                            // with raw files only as a transport fallback.
-                            let zip_url = if let Some(subdir) = &parent_opt {
-                                format!(
-                                    "gitee-raw://{}/{}/{}#{}",
-                                    owner, repo, default_branch, subdir
-                                )
-                            } else {
-                                format!("gitee-raw://{}/{}/{}", owner, repo, default_branch)
-                            };
-
-                            manifest_libraries.push(serde_json::json!({
-                                "id": id,
-                                "name": name,
-                                "version": ver,
-                                "author": author,
-                                "vendor": vendor,
-                                "vendor_logo_url": vendor_logo_url,
-                                "icon_url": icon_url,
-                                "description": desc,
-                                "url": zip_url,
-                                "icon": icon_url.clone().unwrap_or_default(),
-                                "architectures": architectures
-                            }));
-                        }
-                    }
-                }
+        if default_branch != "master" {
+            if let Some(fast) =
+                try_fetch_registry_index(&client, RepoHost::Gitee, owner, repo, &default_branch).await
+            {
+                return Ok(fast);
             }
         }
+
+        let (manifest_libraries, has_board_package) = discover_monorepo_manifests_concurrently(
+            &client,
+            RepoHost::Gitee,
+            owner,
+            repo,
+            &default_branch,
+        )
+        .await;
 
         if manifest_libraries.is_empty() && has_board_package {
             return Err(
@@ -627,311 +755,71 @@ pub async fn fetch_custom_registry(
         return Ok(registry.to_string());
     }
 
-    // GitHub Auto-Discovery Logic
     if use_github
         && url.contains("github.com")
         && !url.ends_with(".json")
         && !url.contains("raw.githubusercontent.com")
     {
-        // Try to parse owner/repo
-        // Supported formats:
-        // https://github.com/owner/repo
-        // https://github.com/owner/repo/
         let parts: Vec<&str> = url.split('/').collect();
-        // Index of "github.com"
         if let Some(idx) = parts.iter().position(|&r| r.contains("github.com")) {
             if idx + 2 < parts.len() {
                 let owner = parts[idx + 1];
                 let repo = parts[idx + 2].trim_end_matches(".git");
 
-                // Use /releases?per_page=1 to get latest release metadata as fallback.
+                for branch_guess in ["main", "master"] {
+                    if let Some(fast) =
+                        try_fetch_registry_index(&client, RepoHost::GitHub, owner, repo, branch_guess)
+                            .await
+                    {
+                        return Ok(fast);
+                    }
+                }
+
                 let api_url = format!(
                     "https://api.github.com/repos/{}/{}/releases?per_page=1",
                     owner, repo
                 );
-
-                let resp = client
-                    .get(&api_url)
-                    .send()
-                    .await
-                    .map_err(|e| e.to_string())?;
-                let json: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-
-                // Release-derived entries are fallback only.
                 let mut release_libraries = Vec::new();
-                // Manifest-derived entries are preferred (accurate arch/compat fields).
-                let mut manifest_libraries = Vec::new();
-
-                // 1. Try to get Releases
-                if let Some(arr) = json.as_array() {
-                    if let Some(release) = arr.get(0) {
-                        let version = release["tag_name"].as_str().unwrap_or("latest").to_string();
-                        if let Some(assets) = release["assets"].as_array() {
-                            for asset in assets {
-                                let name = asset["name"].as_str().unwrap_or("");
-                                if name.ends_with(".zip") {
-                                    let download_url = asset["browser_download_url"]
-                                        .as_str()
-                                        .unwrap_or("")
-                                        .to_string();
-                                    let file_stem = std::path::Path::new(name)
-                                        .file_stem()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or(name)
-                                        .to_string();
-
-                                    // Architecture Detection
-                                    let mut architectures = Vec::new();
-                                    let lower_name = file_stem.to_lowercase();
-                                    if lower_name.contains("esp32c5") {
-                                        architectures.push("esp32c5");
-                                    } else if lower_name.contains("esp32c3") {
-                                        architectures.push("esp32c3");
-                                    } else if lower_name.contains("esp32") {
-                                        architectures.push("esp32");
-                                    } else if lower_name.contains("avr")
-                                        || lower_name.contains("uno")
-                                    {
-                                        architectures.push("avr");
-                                    } else {
-                                        architectures.push("*");
-                                    }
-
-                                    release_libraries.push(serde_json::json!({
-                                        "id": file_stem.clone(),
-                                        "name": file_stem,
-                                        "version": version,
-                                        "author": owner,
-                                        "description": format!("Release {}", version),
-                                        "url": download_url,
-                                        "icon": "",
-                                        "architectures": architectures
-                                    }));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 2. Try to discover library.json files from source tree (recursive monorepo support)
-                let repo_url = format!("https://api.github.com/repos/{}/{}", owner, repo);
-                if let Ok(repo_resp) = client.get(&repo_url).send().await {
-                    if repo_resp.status().is_success() {
-                        if let Ok(repo_json) = repo_resp.json::<serde_json::Value>().await {
-                            if let Some(default_branch) = repo_json["default_branch"].as_str() {
-                                let tree_url = format!(
-                                    "https://api.github.com/repos/{}/{}/git/trees/{}?recursive=1",
-                                    owner, repo, default_branch
-                                );
-                                if let Ok(tree_resp) = client.get(&tree_url).send().await {
-                                    if tree_resp.status().is_success() {
-                                        if let Ok(tree_json) =
-                                            tree_resp.json::<serde_json::Value>().await
-                                        {
-                                            if let Some(tree_arr) = tree_json["tree"].as_array() {
-                                                let mut board_roots: Vec<String> = tree_arr
-                                                    .iter()
-                                                    .filter_map(|node| {
-                                                        if node["type"].as_str() != Some("blob") {
-                                                            return None;
-                                                        }
-                                                        let path = node["path"].as_str()?;
-                                                        if !path.ends_with("board.json") {
-                                                            return None;
-                                                        }
-                                                        let parent = std::path::Path::new(path)
-                                                            .parent()
-                                                            .and_then(|p| p.to_str())
-                                                            .unwrap_or("")
-                                                            .trim_matches('/')
-                                                            .replace('\\', "/");
-                                                        Some(parent)
-                                                    })
-                                                    .collect();
-                                                board_roots.sort();
-                                                board_roots.dedup();
-                                                let has_board_package = !board_roots.is_empty();
-
-                                                let tree_blobs: std::collections::HashSet<String> = tree_arr
-                                                    .iter()
-                                                    .filter_map(|node| {
-                                                        (node["type"].as_str() == Some("blob"))
-                                                            .then(|| node["path"].as_str())
-                                                            .flatten()
-                                                            .map(|p| {
-                                                                p.trim_matches('/')
-                                                                    .replace('\\', "/")
-                                                            })
-                                                    })
-                                                    .collect();
-                                                let raw_base = format!(
-                                                    "https://raw.githubusercontent.com/{}/{}/{}",
-                                                    owner, repo, default_branch
-                                                );
-
-                                                let mut seen_manifest_paths =
-                                                    std::collections::HashSet::new();
-                                                for node in tree_arr {
-                                                    if node["type"].as_str() != Some("blob") {
-                                                        continue;
-                                                    }
-                                                    let Some(path) = node["path"].as_str() else {
-                                                        continue;
-                                                    };
-                                                    if !path.ends_with("library.json") {
-                                                        continue;
-                                                    }
-
-                                                    let parent = std::path::Path::new(path)
-                                                        .parent()
-                                                        .and_then(|p| p.to_str())
-                                                        .unwrap_or("")
-                                                        .trim_matches('/')
-                                                        .replace('\\', "/");
-
-                                                    let inside_board_package =
-                                                        board_roots.iter().any(|root| {
-                                                            root.is_empty()
-                                                                || parent == *root
-                                                                || parent.starts_with(&format!(
-                                                                    "{}/",
-                                                                    root
-                                                                ))
-                                                        });
-                                                    if inside_board_package {
-                                                        continue;
-                                                    }
-
-                                                    if !seen_manifest_paths.insert(path.to_string())
-                                                    {
-                                                        continue;
-                                                    }
-
-                                                    let raw_url = format!(
-                                                        "https://raw.githubusercontent.com/{}/{}/{}/{}",
-                                                        owner, repo, default_branch, path
-                                                    );
-                                                    let lib_resp =
-                                                        match client.get(&raw_url).send().await {
-                                                            Ok(v) => v,
-                                                            Err(_) => continue,
-                                                        };
-                                                    if !lib_resp.status().is_success() {
-                                                        continue;
-                                                    }
-                                                    let lib_text = match lib_resp.text().await {
-                                                        Ok(v) => v,
-                                                        Err(_) => continue,
-                                                    };
-                                                    let lib_json = match serde_json::from_str::<
-                                                        serde_json::Value,
-                                                    >(
-                                                        strip_utf8_bom(&lib_text)
-                                                    ) {
-                                                        Ok(v) => v,
-                                                        Err(_) => continue,
-                                                    };
-
-                                                    let parent_opt = if parent.is_empty() {
-                                                        None
-                                                    } else {
-                                                        Some(parent.clone())
-                                                    };
-                                                    let fallback_name = if let Some(p) = &parent_opt
-                                                    {
-                                                        std::path::Path::new(p)
-                                                            .file_name()
-                                                            .and_then(|s| s.to_str())
-                                                            .unwrap_or(repo)
-                                                            .to_string()
-                                                    } else {
-                                                        repo.to_string()
-                                                    };
-
-                                                    let name = lib_json["name"]
-                                                        .as_str()
-                                                        .unwrap_or(&fallback_name)
-                                                        .to_string();
-                                                    let id = lib_json["id"]
-                                                        .as_str()
-                                                        .unwrap_or(&fallback_name)
-                                                        .to_string();
-                                                    let ver = lib_json["version"]
-                                                        .as_str()
-                                                        .unwrap_or("1.0.0")
-                                                        .to_string();
-                                                    let desc = lib_json["description"]
-                                                        .as_str()
-                                                        .or_else(|| lib_json["sentence"].as_str())
-                                                        .unwrap_or("Library from source")
-                                                        .to_string();
-                                                    let author = lib_json["author"]
-                                                        .as_str()
-                                                        .unwrap_or(owner)
-                                                        .to_string();
-                                                    let vendor = extract_optional_manifest_str(
-                                                        &lib_json, "vendor",
-                                                    );
-                                                    let icon_url = resolve_repo_relative_image_url(
-                                                        &tree_blobs,
-                                                        &parent,
-                                                        extract_optional_manifest_str(
-                                                            &lib_json, "icon",
-                                                        )
-                                                        .as_deref(),
-                                                        &raw_base,
-                                                    );
-                                                    let vendor_logo_url =
-                                                        resolve_repo_relative_image_url(
-                                                            &tree_blobs,
-                                                            &parent,
-                                                            extract_optional_manifest_str(
-                                                                &lib_json,
-                                                                "vendor_logo",
-                                                            )
-                                                            .as_deref(),
-                                                            &raw_base,
-                                                        );
-                                                    let architectures =
-                                                        parse_architectures_from_library_json(
-                                                            &lib_json,
-                                                        );
-
-                                                    let mut zip_url = format!(
-                                                        "https://api.github.com/repos/{}/{}/zipball/{}",
-                                                        owner, repo, default_branch
-                                                    );
-                                                    if let Some(subdir) = &parent_opt {
-                                                        zip_url = format!(
-                                                            "{}#subdir={}",
-                                                            zip_url, subdir
-                                                        );
-                                                    }
-
-                                                    manifest_libraries.push(serde_json::json!({
-                                                        "id": id,
-                                                        "name": name,
-                                                        "version": ver,
-                                                        "author": author,
-                                                        "vendor": vendor,
-                                                        "vendor_logo_url": vendor_logo_url,
-                                                        "icon_url": icon_url,
-                                                        "description": desc,
-                                                        "url": zip_url,
-                                                        "icon": icon_url.clone().unwrap_or_default(),
-                                                        "architectures": architectures
-                                                    }));
-                                                }
-
-                                                if manifest_libraries.is_empty()
-                                                    && has_board_package
-                                                {
-                                                    return Err(
-                                                        "Repository appears to be a board package. Please import it from Board Manager."
-                                                            .to_string(),
-                                                    );
-                                                }
-                                            }
+                if let Ok(resp) = client.get(&api_url).send().await {
+                    if let Ok(json) = resp.json::<serde_json::Value>().await {
+                        if let Some(arr) = json.as_array() {
+                            if let Some(release) = arr.get(0) {
+                                let version = release["tag_name"].as_str().unwrap_or("latest").to_string();
+                                if let Some(assets) = release["assets"].as_array() {
+                                    for asset in assets {
+                                        let name = asset["name"].as_str().unwrap_or("");
+                                        if name.ends_with(".zip") {
+                                            let download_url = asset["browser_download_url"]
+                                                .as_str()
+                                                .unwrap_or("")
+                                                .to_string();
+                                            let file_stem = Path::new(name)
+                                                .file_stem()
+                                                .and_then(|s| s.to_str())
+                                                .unwrap_or(name)
+                                                .to_string();
+                                            let lower_name = file_stem.to_lowercase();
+                                            let arch = if lower_name.contains("esp32c5") {
+                                                "esp32c5"
+                                            } else if lower_name.contains("esp32c3") {
+                                                "esp32c3"
+                                            } else if lower_name.contains("esp32") {
+                                                "esp32"
+                                            } else if lower_name.contains("avr") || lower_name.contains("uno") {
+                                                "avr"
+                                            } else {
+                                                "*"
+                                            };
+                                            release_libraries.push(serde_json::json!({
+                                                "id": file_stem.clone(),
+                                                "name": file_stem,
+                                                "version": version,
+                                                "author": owner,
+                                                "description": format!("Release {}", version),
+                                                "url": download_url,
+                                                "icon": "",
+                                                "architectures": [arch]
+                                            }));
                                         }
                                     }
                                 }
@@ -940,20 +828,58 @@ pub async fn fetch_custom_registry(
                     }
                 }
 
+                let mut manifest_libraries = Vec::new();
+                let mut has_board_package = false;
+                let repo_url = RepoHost::GitHub.repo_api_url(owner, repo);
+                if let Ok(repo_resp) = client.get(&repo_url).send().await {
+                    if repo_resp.status().is_success() {
+                        if let Ok(repo_json) = repo_resp.json::<serde_json::Value>().await {
+                            if let Some(default_branch) = repo_json["default_branch"].as_str() {
+                                if default_branch != "main" && default_branch != "master" {
+                                    if let Some(fast) = try_fetch_registry_index(
+                                        &client,
+                                        RepoHost::GitHub,
+                                        owner,
+                                        repo,
+                                        default_branch,
+                                    )
+                                    .await
+                                    {
+                                        return Ok(fast);
+                                    }
+                                }
+                                let (libs, has_board) = discover_monorepo_manifests_concurrently(
+                                    &client,
+                                    RepoHost::GitHub,
+                                    owner,
+                                    repo,
+                                    default_branch,
+                                )
+                                .await;
+                                manifest_libraries = libs;
+                                has_board_package = has_board;
+                            }
+                        }
+                    }
+                }
+
+                if manifest_libraries.is_empty() && has_board_package {
+                    return Err(
+                        "Repository appears to be a board package. Please import it from Board Manager."
+                            .to_string(),
+                    );
+                }
+
                 let libraries = if !manifest_libraries.is_empty() {
                     manifest_libraries
                 } else {
                     release_libraries
                 };
-
                 if libraries.is_empty() {
                     return Err("No Releases (.zip) or Source (library.json) found.".to_string());
                 }
 
-                // Return synthetic registry
-                let registry = serde_json::json!({
-                    "libraries": libraries
-                });
+                let registry = serde_json::json!({ "libraries": libraries });
                 return Ok(registry.to_string());
             }
         }
@@ -1040,22 +966,72 @@ async fn install_registry_url(url: &str, library_scope_id: &str) -> Result<Strin
             msg
         })?;
 
-    // Old registry entries use gitee-raw://. This is a repository locator, not
-    // a requirement to issue one network request for every package file.
+    // For monorepo subdirectory installs on Gitee (100+ libraries in one repo),
+    // fetching only the target folder's raw files concurrently (~50 KB in ~1s)
+    // avoids downloading a multi-dozen-MB full-repo blazearchive ZIP.
     if let Some(target) = GiteeInstallTarget::parse(clean_url)? {
+        let libraries_root = super::ck_root_dir().join("libraries");
+        if subdir.is_some() {
+            match install_gitee_raw_inner(
+                &client,
+                &target.owner,
+                &target.repo,
+                &target.branch,
+                subdir.as_deref(),
+                library_scope_id,
+                &libraries_root,
+            )
+            .await
+            {
+                Ok(id) => return Ok(id),
+                Err(raw_error) => {
+                    debug_log(&format!(
+                        "Gitee fast raw install unavailable; trying archive: {}",
+                        raw_error
+                    ));
+                    let archive_url = target.archive_url()?;
+                    return download_and_install_archive(
+                        &client,
+                        &archive_url,
+                        library_scope_id,
+                        subdir,
+                        &libraries_root,
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        ArchiveInstallError::Unavailable(m) | ArchiveInstallError::Rejected(m) => {
+                            format!("Gitee raw: {}\nGitee archive fallback: {}", raw_error, m)
+                        }
+                    });
+                }
+            }
+        }
+
         let archive_url = target.archive_url()?;
         return match download_and_install_archive(
-            &client, &archive_url, library_scope_id, subdir.clone(),
-            &super::ck_root_dir().join("libraries"),
-        ).await {
+            &client,
+            &archive_url,
+            library_scope_id,
+            subdir.clone(),
+            &libraries_root,
+        )
+        .await
+        {
             Ok(id) => Ok(id),
             Err(ArchiveInstallError::Rejected(error)) => Err(error),
             Err(ArchiveInstallError::Unavailable(archive_error)) => {
                 debug_log(&format!("Gitee archive unavailable; trying raw files: {}", archive_error));
                 install_gitee_raw_inner(
-                    &client, &target.owner, &target.repo, &target.branch,
-                    subdir.as_deref(), library_scope_id,
-                ).await.map_err(|error| format!("Gitee archive: {}\nGitee raw fallback: {}", archive_error, error))
+                    &client,
+                    &target.owner,
+                    &target.repo,
+                    &target.branch,
+                    subdir.as_deref(),
+                    library_scope_id,
+                    &libraries_root,
+                )
+                .await
+                .map_err(|error| format!("Gitee archive: {}\nGitee raw fallback: {}", archive_error, error))
             }
         };
     }
@@ -1168,7 +1144,9 @@ async fn download_and_install_archive(
     if url::Url::parse(archive_url).ok().is_some_and(|url| url.host_str() == Some("gitee.com")) {
         // Gitee serves its browser packaging page to a generic app UA, even
         // with Accept: application/zip. Request its non-browser archive route.
-        request = request.header(reqwest::header::USER_AGENT, "CK-Desktop/1.0 (compatible; curl)");
+        request = request
+            .header(reqwest::header::USER_AGENT, "CK-Desktop/1.0 (compatible; curl)")
+            .header(reqwest::header::ACCEPT_ENCODING, "identity");
     }
     let response = request.send().await
         .map_err(|e| ArchiveInstallError::Unavailable(format!("Download failed: {}", e)))?;
@@ -1193,24 +1171,38 @@ async fn download_and_install_archive(
     result.map_err(ArchiveInstallError::Rejected)
 }
 
-/// Core Gitee raw-file download logic.
-async fn install_gitee_raw_inner(
+#[derive(Clone)]
+struct GiteeTreeEntry {
+    path: String,
+    entry_type: String,
+    sha: String,
+}
+
+static GITEE_TREE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<GiteeTreeEntry>)>>,
+> = std::sync::OnceLock::new();
+
+async fn fetch_gitee_tree_entries(
     client: &reqwest::Client,
     owner: &str,
     repo: &str,
-    branch: &str,
-    subdir: Option<&str>,
-    library_scope_id: &str,
-) -> Result<String, String> {
-    debug_log(&format!(
-        "Gitee raw: owner={}, repo={}, branch={}, subdir={:?}",
-        owner, repo, branch, subdir
-    ));
+    tree_ref: &str,
+    recursive: bool,
+) -> Result<Vec<GiteeTreeEntry>, String> {
+    let cache = GITEE_TREE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let key = format!("{}/{}/{}:{}", owner, repo, tree_ref, recursive);
+    if let Ok(guard) = cache.lock() {
+        if let Some((fetched_at, entries)) = guard.get(&key) {
+            if fetched_at.elapsed() < std::time::Duration::from_secs(60) {
+                return Ok(entries.clone());
+            }
+        }
+    }
 
-    // 1. Fetch file tree via API
+    let suffix = if recursive { "?recursive=1" } else { "" };
     let tree_url = format!(
-        "https://gitee.com/api/v5/repos/{}/{}/git/trees/{}?recursive=1",
-        owner, repo, branch
+        "https://gitee.com/api/v5/repos/{}/{}/git/trees/{}{}",
+        owner, repo, tree_ref, suffix
     );
     debug_log(&format!("Fetching tree: {}", tree_url));
     let tree_resp = client
@@ -1229,40 +1221,84 @@ async fn install_gitee_raw_inner(
         .as_array()
         .ok_or("Gitee tree has no 'tree' array")?;
 
-    // 2. Filter files by subdir prefix
+    let entries: Vec<GiteeTreeEntry> = tree_arr
+        .iter()
+        .filter_map(|node| {
+            Some(GiteeTreeEntry {
+                path: node["path"].as_str()?.to_string(),
+                entry_type: node["type"].as_str()?.to_string(),
+                sha: node["sha"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect();
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, (std::time::Instant::now(), entries.clone()));
+    }
+    Ok(entries)
+}
+
+async fn resolve_gitee_subfolder_files(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    prefix: &str,
+) -> Result<Vec<(String, String)>, String> {
+    if prefix.is_empty() {
+        let entries = fetch_gitee_tree_entries(client, owner, repo, branch, true).await?;
+        return Ok(entries
+            .into_iter()
+            .filter(|e| e.entry_type == "blob" && !e.path.is_empty())
+            .map(|e| {
+                let raw = format!("https://gitee.com/{}/{}/raw/{}/{}", owner, repo, branch, e.path);
+                (e.path, raw)
+            })
+            .collect());
+    }
+
+    let mut current_ref = branch.to_string();
+    for segment in prefix.split('/').filter(|s| !s.is_empty()) {
+        let entries = fetch_gitee_tree_entries(client, owner, repo, &current_ref, false).await?;
+        let next_tree = entries
+            .into_iter()
+            .find(|e| e.entry_type == "tree" && e.path == segment && !e.sha.is_empty())
+            .ok_or_else(|| format!("Subfolder '{}' not found under '{}'", prefix, branch))?;
+        current_ref = next_tree.sha;
+    }
+
+    let sub_entries = fetch_gitee_tree_entries(client, owner, repo, &current_ref, true).await?;
+    Ok(sub_entries
+        .into_iter()
+        .filter(|e| e.entry_type == "blob" && !e.path.is_empty())
+        .map(|e| {
+            let full_path = format!("{}/{}", prefix, e.path);
+            let raw = format!("https://gitee.com/{}/{}/raw/{}/{}", owner, repo, branch, full_path);
+            (e.path, raw)
+        })
+        .collect())
+}
+
+/// Core Gitee raw-file download logic.
+async fn install_gitee_raw_inner(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+    branch: &str,
+    subdir: Option<&str>,
+    library_scope_id: &str,
+    libraries_root: &Path,
+) -> Result<String, String> {
+    debug_log(&format!(
+        "Gitee raw: owner={}, repo={}, branch={}, subdir={:?}",
+        owner, repo, branch, subdir
+    ));
+
     let prefix = subdir
         .map(normalized_package_subdir)
         .transpose()?
         .unwrap_or_default();
-    let prefix_with_slash = if prefix.is_empty() {
-        String::new()
-    } else {
-        format!("{}/", prefix)
-    };
-    let mut files: Vec<(String, String)> = Vec::new(); // (relative_path, raw_url)
-    for node in tree_arr {
-        if node["type"].as_str() != Some("blob") {
-            continue;
-        }
-        let Some(path) = node["path"].as_str() else {
-            continue;
-        };
-        let relative = if prefix.is_empty() {
-            path.to_string()
-        } else if let Some(rel) = path.strip_prefix(&prefix_with_slash) {
-            rel.to_string()
-        } else {
-            continue;
-        };
-        if relative.is_empty() {
-            continue;
-        }
-        let raw_url = format!(
-            "https://gitee.com/{}/{}/raw/{}/{}",
-            owner, repo, branch, path
-        );
-        files.push((relative, raw_url));
-    }
+    let files = resolve_gitee_subfolder_files(client, owner, repo, branch, &prefix).await?;
 
     if files.is_empty() {
         return Err(format!(
@@ -1276,7 +1312,6 @@ async fn install_gitee_raw_inner(
     }
     debug_log(&format!("{} files to download", files.len()));
 
-    // 3. Must have library.json
     if !files.iter().any(|(rel, _)| rel == "library.json") {
         return Err("library.json not found in target directory".to_string());
     }
@@ -1288,21 +1323,16 @@ async fn install_gitee_raw_inner(
         ));
     }
 
-    // 4. Download into a same-volume staging directory. The installed version
-    // remains untouched until every file passes the quality gate.
     if !quality_package_id(library_scope_id, false) {
         return Err("Library install scope contains unsafe characters".to_string());
     }
-    let libraries_dir = super::ck_root_dir()
-        .join("libraries")
-        .join(library_scope_id);
+    let libraries_dir = libraries_root.join(library_scope_id);
     fs::create_dir_all(&libraries_dir).map_err(|e| format!("mkdir failed: {}", e))?;
     let staging_dir = libraries_dir.join(format!(".ck-staging-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&staging_dir).map_err(|e| format!("staging mkdir failed: {}", e))?;
 
     let total = files.len();
-    let mut ok = 0usize;
-    let mut total_bytes = 0u64;
+    let mut prepared_files = Vec::with_capacity(total);
     for (rel, raw_url) in &files {
         let relative_path = match safe_relative_path(rel) {
             Some(path) => path,
@@ -1318,25 +1348,44 @@ async fn install_gitee_raw_inner(
                 format!("Failed to create staging directory for {}: {}", rel, e)
             })?;
         }
-        let file_result = async {
-            let response = client.get(raw_url).send().await.map_err(|e| e.to_string())?;
-            if !response.status().is_success() {
-                return Err(format!("HTTP {}", response.status()));
-            }
-            let bytes = read_registry_body(response, MAX_REGISTRY_FILE_BYTES.min(
-                MAX_REGISTRY_PACKAGE_BYTES.saturating_sub(total_bytes),
-            )).await.map_err(|error| match error {
-                ArchiveInstallError::Unavailable(message) | ArchiveInstallError::Rejected(message) => message,
+        prepared_files.push((rel.clone(), raw_url.clone(), dest));
+    }
+
+    let downloaded = stream::iter(prepared_files.into_iter().map(|(rel, raw_url, dest)| async move {
+        let response = client.get(&raw_url).send().await.map_err(|e| (rel.clone(), e.to_string()))?;
+        if !response.status().is_success() {
+            return Err((rel, format!("HTTP {}", response.status())));
+        }
+        let bytes = read_registry_body(response, MAX_REGISTRY_FILE_BYTES)
+            .await
+            .map_err(|error| match error {
+                ArchiveInstallError::Unavailable(message) | ArchiveInstallError::Rejected(message) => {
+                    (rel.clone(), message)
+                }
             })?;
-            fs::write(&dest, &bytes).map_err(|e| format!("Failed to save file: {}", e))?;
-            Ok::<u64, String>(bytes.len() as u64)
-        }.await;
-        match file_result {
+        fs::write(&dest, &bytes).map_err(|e| (rel.clone(), format!("Failed to save file: {}", e)))?;
+        Ok::<u64, (String, String)>(bytes.len() as u64)
+    }))
+    .buffer_unordered(12)
+    .collect::<Vec<_>>()
+    .await;
+
+    let mut ok = 0usize;
+    let mut total_bytes = 0u64;
+    for item in downloaded {
+        match item {
             Ok(length) => {
-                total_bytes += length;
+                total_bytes = total_bytes.saturating_add(length);
+                if total_bytes > MAX_REGISTRY_PACKAGE_BYTES {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    return Err(format!(
+                        "Download exceeds size limit ({} bytes)",
+                        MAX_REGISTRY_PACKAGE_BYTES
+                    ));
+                }
                 ok += 1;
             }
-            Err(error) => {
+            Err((rel, error)) => {
                 let _ = fs::remove_dir_all(&staging_dir);
                 return Err(format!("Failed to download registry file {}: {}", rel, error));
             }
@@ -1354,7 +1403,6 @@ async fn install_gitee_raw_inner(
             ok, total
         ));
     }
-
     let install_result = (|| -> Result<String, String> {
         let quality_report = inspect_library_package(&staging_dir, false);
         quality_report.enforce()?;
@@ -7318,5 +7366,101 @@ mod block_package_tests {
                 rejected
             );
         }
+    }
+
+    #[test]
+    fn registry_install_monorepo_subfolder_succeeds_over_5000_archive_entries() {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        let package = tempfile::tempdir().unwrap();
+        fs::create_dir_all(package.path().join("blocks")).unwrap();
+        write_quality_fixture(package.path(), "quality_test", "quality_test", "quality_test_block", "quality_test_block");
+        {
+            let mut zip = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for i in 0..5_050 {
+                zip.start_file(format!("repo-master/other_{}/f_{}.txt", i / 50, i), opts).unwrap();
+                zip.write_all(b"x").unwrap();
+            }
+            for entry in walkdir::WalkDir::new(package.path()).into_iter().filter_map(Result::ok).filter(|e| e.file_type().is_file()) {
+                let relative = entry.path().strip_prefix(package.path()).unwrap().to_string_lossy().replace('\\', "/");
+                zip.start_file(format!("repo-master/fixture/{}", relative), opts).unwrap();
+                zip.write_all(&fs::read(entry.path()).unwrap()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        let url = registry_http_fixture(vec![registry_http_ok(&cursor.into_inner())]);
+        let root = tempfile::tempdir().unwrap();
+        let result = tauri::async_runtime::block_on(download_and_install_archive(
+            &registry_test_client(),
+            &url,
+            "arduino_avr_uno",
+            Some("fixture".into()),
+            root.path(),
+        ));
+        assert_eq!(result.unwrap(), "quality_test");
+    }
+
+    #[test]
+    fn registry_index_payload_rewrites_urls_and_icons_for_gitee_and_github() {
+        let sample = serde_json::json!({
+            "libraries": [{
+                "id": "emakefun_bmp280",
+                "name": "Emakefun BMP280",
+                "version": "1.0.0",
+                "author": "CKYAN",
+                "vendor": "Emakefun",
+                "icon": "assets/icon.png",
+                "vendor_logo": "assets/emakefun.png",
+                "description": "BMP280",
+                "subdir": "emakefun_bmp280",
+                "architectures": ["avr", "esp32"]
+            }]
+        })
+        .to_string();
+        let gitee: serde_json::Value = serde_json::from_str(
+            &rewrite_registry_index_payload(&sample, RepoHost::Gitee, "manong1234", "makerlib", "master").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(gitee["libraries"][0]["url"], "gitee-raw://manong1234/makerlib/master#emakefun_bmp280");
+        assert_eq!(gitee["libraries"][0]["icon_url"], "https://gitee.com/manong1234/makerlib/raw/master/emakefun_bmp280/assets/icon.png");
+        let github: serde_json::Value = serde_json::from_str(
+            &rewrite_registry_index_payload(&sample, RepoHost::GitHub, "ovoVHV", "CK-Libraries", "main").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            github["libraries"][0]["url"],
+            "https://api.github.com/repos/ovoVHV/CK-Libraries/zipball/main#subdir=emakefun_bmp280"
+        );
+        assert_eq!(
+            github["libraries"][0]["vendor_logo_url"],
+            "https://raw.githubusercontent.com/ovoVHV/CK-Libraries/main/emakefun_bmp280/assets/emakefun.png"
+        );
+    }
+
+    #[test]
+    #[ignore = "Explicit live Gitee check; installs emakefun_bmp280 into an isolated temporary directory"]
+    fn registry_install_live_gitee_subfolder_raw_fast_path() {
+        let root = tempfile::tempdir().unwrap();
+        let client = reqwest::Client::builder()
+            .user_agent("CK-Desktop/1.0")
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap();
+        let started = std::time::Instant::now();
+        let id = tauri::async_runtime::block_on(install_gitee_raw_inner(
+            &client,
+            "manong1234",
+            "makerlib",
+            "master",
+            Some("emakefun_bmp280"),
+            "arduino_avr_uno",
+            root.path(),
+        ))
+        .unwrap();
+        assert_eq!(id, "emakefun_bmp280");
+        let package = root.path().join("arduino_avr_uno").join(&id);
+        let report = read_quality_report_with_integrity(&package).unwrap();
+        assert!(runtime_quality_report_is_trusted_for_package(Some(&report), "block-library", &id));
+        println!("Live Gitee subfolder raw fast install PASS: {} in {:.2}s", id, started.elapsed().as_secs_f64());
     }
 }

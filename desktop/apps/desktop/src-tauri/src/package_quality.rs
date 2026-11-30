@@ -65,6 +65,191 @@ pub fn validate_zip_archive<R: Read + Seek>(
     Ok(())
 }
 
+/// Validates every entry in `archive` for path traversal, symlinks, and duplicates.
+/// When `subfolder` is `Some(sub)`, size/file-count quotas are enforced on the target
+/// subdirectory subtree (after stripping any single top-level wrapper directory) and
+/// only that subtree is extracted into `dest_dir`, preventing multi-package monorepo
+/// archives from hitting per-package entry limits.
+pub fn validate_and_extract_zip_package<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    subfolder: Option<&str>,
+    dest_dir: &Path,
+    max_files: usize,
+    max_file_bytes: u64,
+    max_total_bytes: u64,
+) -> Result<Option<PathBuf>, String> {
+    let Some(raw_sub) = subfolder else {
+        validate_zip_archive(archive, max_files, max_file_bytes, max_total_bytes)?;
+        archive
+            .extract(dest_dir)
+            .map_err(|error| format!("Extraction failed: {}", error))?;
+        return Ok(None);
+    };
+
+    let sub_rel = safe_relative_path(raw_sub)
+        .filter(|path| path.components().any(|c| c != Component::CurDir))
+        .ok_or_else(|| format!("Unsafe package subdirectory: {}", raw_sub))?;
+    let sub_norm = sub_rel.to_string_lossy().replace('\\', "/");
+
+    struct EntryMeta {
+        index: usize,
+        clean_path: String,
+        size: u64,
+        is_dir: bool,
+    }
+
+    let mut metas = Vec::with_capacity(archive.len());
+    let mut seen_paths = HashSet::new();
+    let mut top_segments = HashSet::new();
+    let mut has_root_file = false;
+
+    for index in 0..archive.len() {
+        let file = archive
+            .by_index(index)
+            .map_err(|error| format!("Cannot inspect archive entry {}: {}", index, error))?;
+        let name = file.name();
+        if file.enclosed_name().is_none() || safe_relative_path(name).is_none() {
+            return Err(format!("Package archive contains unsafe path: {}", name));
+        }
+        if file
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            return Err(format!(
+                "Package archive contains a symbolic link: {}",
+                name
+            ));
+        }
+        let clean = name.replace('\\', "/");
+        let clean_trimmed = clean.trim_matches('/').to_string();
+        if !seen_paths.insert(clean_trimmed.to_ascii_lowercase()) {
+            return Err(format!("Package archive contains duplicate path: {}", name));
+        }
+        let is_dir = file.is_dir() || clean.ends_with('/');
+        if !clean_trimmed.is_empty() {
+            if let Some((first, _)) = clean_trimmed.split_once('/') {
+                top_segments.insert(first.to_string());
+            } else {
+                if !is_dir {
+                    has_root_file = true;
+                }
+                top_segments.insert(clean_trimmed.clone());
+            }
+        }
+        metas.push(EntryMeta {
+            index,
+            clean_path: clean_trimmed,
+            size: file.size(),
+            is_dir,
+        });
+    }
+
+    let wrapper = if !has_root_file && top_segments.len() == 1 {
+        top_segments.into_iter().next()
+    } else {
+        None
+    };
+
+    let matched_prefix = match wrapper.as_deref() {
+        Some(w) => {
+            let wrapped = format!("{}/{}/", w, sub_norm);
+            if metas.iter().any(|m| m.clean_path.starts_with(&wrapped)) {
+                wrapped
+            } else {
+                format!("{}/", sub_norm)
+            }
+        }
+        None => format!("{}/", sub_norm),
+    };
+
+    // Detect board.json anywhere on the extracted subtree or its wrapper/ancestors.
+    let wrapper_board = wrapper
+        .as_deref()
+        .map(|w| format!("{}/board.json", w));
+    for meta in &metas {
+        if meta.is_dir {
+            continue;
+        }
+        let is_board_file = meta.clean_path == "board.json"
+            || wrapper_board.as_deref() == Some(meta.clean_path.as_str())
+            || (meta.clean_path.starts_with(&matched_prefix)
+                && meta.clean_path.ends_with("/board.json"));
+        if is_board_file {
+            return Err(
+                "Detected board package contents (board.json + libraries). Please install from Board Manager."
+                    .to_string(),
+            );
+        }
+    }
+
+    let mut matched_indices = Vec::new();
+    let mut total_bytes = 0u64;
+    let mut has_manifest = false;
+    for meta in &metas {
+        let Some(rel_in_pkg) = meta.clean_path.strip_prefix(&matched_prefix) else {
+            continue;
+        };
+        if rel_in_pkg.is_empty() {
+            continue;
+        }
+        if meta.size > max_file_bytes {
+            return Err(format!(
+                "Package archive entry is too large: {} ({} bytes)",
+                meta.clean_path, meta.size
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(meta.size);
+        if total_bytes > max_total_bytes {
+            return Err(format!(
+                "Package archive exceeds the uncompressed size limit of {} bytes",
+                max_total_bytes
+            ));
+        }
+        if !meta.is_dir && rel_in_pkg == "library.json" {
+            has_manifest = true;
+        }
+        matched_indices.push((meta.index, rel_in_pkg.to_string(), meta.is_dir));
+    }
+
+    if matched_indices.len() > max_files {
+        return Err(format!(
+            "Package archive has too many entries: {} > {}",
+            matched_indices.len(),
+            max_files
+        ));
+    }
+    if matched_indices.is_empty() || !has_manifest {
+        return Err(format!(
+            "Subfolder '{}' not found or missing library.json",
+            raw_sub
+        ));
+    }
+
+    let pkg_root = dest_dir.join("package");
+    fs::create_dir_all(&pkg_root).map_err(|error| error.to_string())?;
+    for (idx, rel, is_dir) in matched_indices {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|error| format!("Cannot read archive entry {}: {}", idx, error))?;
+        let rel_path = safe_relative_path(&rel)
+            .ok_or_else(|| format!("Unsafe package path: {}", rel))?;
+        let out_path = pkg_root.join(rel_path);
+        if is_dir {
+            fs::create_dir_all(&out_path).map_err(|error| format!("Extraction failed: {}", error))?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("Extraction failed: {}", error))?;
+        }
+        let mut outfile =
+            fs::File::create(&out_path).map_err(|error| format!("Extraction failed: {}", error))?;
+        std::io::copy(&mut entry, &mut outfile)
+            .map_err(|error| format!("Extraction failed: {}", error))?;
+    }
+
+    Ok(Some(pkg_root))
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct QualityCheck {
     pub code: String,
@@ -890,5 +1075,46 @@ mod tests {
             "block-library",
             "other-sensor"
         ));
+    }
+
+    #[test]
+    fn monorepo_subfolder_extraction_enforces_limits_per_target_package() {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for i in 0..25 {
+                writer
+                    .start_file(format!("repo-master/sibling_{}/file_{}.txt", i, i), opts)
+                    .unwrap();
+                std::io::Write::write_all(&mut writer, b"sibling").unwrap();
+            }
+            writer
+                .start_file("repo-master/target_pkg/library.json", opts)
+                .unwrap();
+            std::io::Write::write_all(&mut writer, br#"{"id":"target_pkg"}"#).unwrap();
+            writer
+                .start_file("repo-master/target_pkg/src/main.h", opts)
+                .unwrap();
+            std::io::Write::write_all(&mut writer, b"#pragma once\n").unwrap();
+            writer.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut archive = zip::ZipArchive::new(buf).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        // Global entry count is 27 (> max_files = 5), but target_pkg only has 2 files.
+        let extracted = validate_and_extract_zip_package(
+            &mut archive,
+            Some("target_pkg"),
+            temp.path(),
+            5,
+            1024,
+            4096,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(extracted.join("library.json").is_file());
+        assert!(extracted.join("src/main.h").is_file());
+        assert!(!temp.path().join("repo-master").exists());
     }
 }
