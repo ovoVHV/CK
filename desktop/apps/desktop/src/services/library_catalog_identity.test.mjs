@@ -15,11 +15,16 @@ assert.deepEqual(
 );
 const {
     filterLibrariesByCategory,
+    filterLibrariesBySubcategory,
     libraryCatalogCategories,
     libraryCategoryId,
     libraryHasBrandVisual,
     libraryRowImageSource,
+    librarySubcategoryId,
+    librarySubcategoryLabel,
+    libraryVendorSubcategories,
     resolveActiveLibraryCategory,
+    resolveActiveLibrarySubcategory,
 } = await import(`data:text/javascript;base64,${Buffer.from(transpiled.outputText).toString('base64')}`);
 
 test('libraries without vendor stay in General even when author is declared', () => {
@@ -130,4 +135,90 @@ test('zh-CN and en-US libraries locale keys stay in exact parity', async () => {
     const zh = JSON.parse(await readFile(new URL('../locales/zh-CN/libraries.json', import.meta.url), 'utf8'));
     const en = JSON.parse(await readFile(new URL('../locales/en-US/libraries.json', import.meta.url), 'utf8'));
     assert.deepEqual(flatten(en).sort(), flatten(zh).sort());
+});
+
+test('vendor subcategories group deterministically for any company with order and fallback', () => {
+    const libs = [
+        {
+            id: 'emakefun_bmp280',
+            name: 'Emakefun BMP280',
+            vendor: 'Emakefun',
+            vendor_category: '智能模块',
+            vendor_category_en: 'Smart Modules',
+            vendor_category_order: 5,
+        },
+        {
+            id: 'emakefun_adc_button',
+            name: 'Emakefun ADC Button',
+            vendor: 'Emakefun',
+            vendor_category: '基础输入模块',
+            vendor_category_en: 'Basic Input',
+            vendor_category_order: 1,
+        },
+        {
+            id: 'emakefun_color_nlcs21',
+            name: 'Emakefun NLCS21',
+            vendor: 'Emakefun',
+            manifest: {
+                vendor: 'Emakefun',
+                vendor_category: '智能模块',
+                vendor_category_en: 'Smart Modules',
+                vendor_category_order: 5,
+            },
+        },
+        {
+            id: 'dfrobot_env',
+            name: 'DFRobot Env Sensor',
+            vendor: 'DFRobot',
+            vendor_category: '环境传感',
+            vendor_category_en: 'Environmental',
+        },
+        {
+            id: 'dfrobot_extra',
+            name: 'DFRobot Unlabeled',
+            vendor: 'DFRobot',
+        },
+        {
+            id: 'seeed_plain',
+            name: 'Seeed Plain',
+            vendor: 'Seeed',
+        },
+    ];
+
+    const emakefunLibs = filterLibrariesByCategory(libs, 'vendor:emakefun');
+    const emakefunSubs = libraryVendorSubcategories(emakefunLibs);
+    assert.deepEqual(
+        emakefunSubs.map((s) => [s.id, s.name, s.nameEn, s.count]),
+        [
+            ['all', undefined, undefined, 3],
+            ['cat:基础输入模块', '基础输入模块', 'Basic Input', 1],
+            ['cat:智能模块', '智能模块', 'Smart Modules', 2],
+        ],
+    );
+    assert.equal(librarySubcategoryLabel(emakefunSubs[2], 'zh-CN'), '智能模块');
+    assert.equal(librarySubcategoryLabel(emakefunSubs[2], 'en-US'), 'Smart Modules');
+    assert.equal(librarySubcategoryLabel({ id: 'dht', name: 'DHT' }), '');
+    assert.deepEqual(
+        filterLibrariesBySubcategory(emakefunLibs, 'cat:智能模块').map((l) => l.id),
+        ['emakefun_bmp280', 'emakefun_color_nlcs21'],
+    );
+
+    // Second arbitrary company automatically gets its own sub-categories + uncategorized bucket
+    const dfLibs = filterLibrariesByCategory(libs, 'vendor:dfrobot');
+    const dfSubs = libraryVendorSubcategories(dfLibs);
+    assert.deepEqual(
+        dfSubs.map((s) => [s.id, s.count]),
+        [
+            ['all', 2],
+            ['cat:环境传感', 1],
+            ['uncategorized', 1],
+        ],
+    );
+    assert.equal(librarySubcategoryLabel(dfSubs[1], 'en-US'), 'Environmental');
+    assert.equal(resolveActiveLibrarySubcategory(dfSubs, 'cat:智能模块'), 'all');
+    assert.equal(librarySubcategoryId({ id: 'dfrobot_extra' }), 'uncategorized');
+
+    // Uncategorized vendor does not trigger a secondary filter bar
+    const seeedSubs = libraryVendorSubcategories(filterLibrariesByCategory(libs, 'vendor:seeed'));
+    assert.deepEqual(seeedSubs, [{ id: 'all', count: 1 }]);
 });

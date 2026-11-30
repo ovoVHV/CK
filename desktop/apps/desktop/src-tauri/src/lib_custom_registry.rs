@@ -353,6 +353,17 @@ fn extract_optional_manifest_str(json: &serde_json::Value, key: &str) -> Option<
         .map(str::to_string)
 }
 
+fn extract_optional_manifest_order(json: &serde_json::Value, key: &str) -> Option<i64> {
+    let value = json.get(key)?;
+    if let Some(order) = value.as_i64() {
+        return Some(order);
+    }
+    value
+        .as_f64()
+        .filter(|order| order.is_finite())
+        .map(|order| order.round() as i64)
+}
+
 /// Resolve a package-relative image path declared in a cloud repository's
 /// `library.json` against the exact blob set of that repository tree.
 /// Rejects remote URLs, parent traversal, non-image extensions, and missing blobs.
@@ -499,6 +510,9 @@ fn build_registry_entry_from_manifest(
         .to_string();
     let author = lib_json["author"].as_str().unwrap_or(owner).to_string();
     let vendor = extract_optional_manifest_str(lib_json, "vendor");
+    let vendor_category = extract_optional_manifest_str(lib_json, "vendor_category");
+    let vendor_category_en = extract_optional_manifest_str(lib_json, "vendor_category_en");
+    let vendor_category_order = extract_optional_manifest_order(lib_json, "vendor_category_order");
     let icon_declared = extract_optional_manifest_str(lib_json, "icon");
     let vendor_logo_declared = extract_optional_manifest_str(lib_json, "vendor_logo");
     let (icon_url, vendor_logo_url) = match tree_blobs {
@@ -524,6 +538,9 @@ fn build_registry_entry_from_manifest(
         "version": ver,
         "author": author,
         "vendor": vendor,
+        "vendor_category": vendor_category,
+        "vendor_category_en": vendor_category_en,
+        "vendor_category_order": vendor_category_order,
         "vendor_logo_url": vendor_logo_url,
         "icon_url": icon_url,
         "description": desc,
@@ -1665,6 +1682,9 @@ pub struct LibraryManifest {
     pub maintainer: Option<String>,
     pub vendor: Option<String>,
     pub vendor_logo: Option<String>,
+    pub vendor_category: Option<String>,
+    pub vendor_category_en: Option<String>,
+    pub vendor_category_order: Option<i64>,
     pub icon: Option<String>,
     pub sentence: Option<String>,
     pub paragraph: Option<String>,
@@ -1685,6 +1705,9 @@ pub struct LibraryInfo {
     pub version: String,
     pub vendor: Option<String>,
     pub vendor_logo_path: Option<String>,
+    pub vendor_category: Option<String>,
+    pub vendor_category_en: Option<String>,
+    pub vendor_category_order: Option<i64>,
     pub icon_path: Option<String>,
     pub path: String,     // Absolute path
     pub location: String, // "Bundled", "Board", "Arch", "Global"
@@ -5283,6 +5306,9 @@ fn read_library_manifest(root: &Path) -> Option<LibraryManifest> {
         maintainer: manifest_person_text(json.get("maintainer")),
         vendor: extract_optional_manifest_str(&json, "vendor"),
         vendor_logo: extract_optional_manifest_str(&json, "vendor_logo"),
+        vendor_category: extract_optional_manifest_str(&json, "vendor_category"),
+        vendor_category_en: extract_optional_manifest_str(&json, "vendor_category_en"),
+        vendor_category_order: extract_optional_manifest_order(&json, "vendor_category_order"),
         icon: extract_optional_manifest_str(&json, "icon"),
         sentence: json
             .get("sentence")
@@ -5729,6 +5755,9 @@ pub async fn get_all_libraries(
                         }
 
                         let vendor = manifest.as_ref().and_then(|m| m.vendor.clone());
+                        let vendor_category = manifest.as_ref().and_then(|m| m.vendor_category.clone());
+                        let vendor_category_en = manifest.as_ref().and_then(|m| m.vendor_category_en.clone());
+                        let vendor_category_order = manifest.as_ref().and_then(|m| m.vendor_category_order);
                         let vendor_logo_path = manifest
                             .as_ref()
                             .and_then(|m| m.vendor_logo.as_deref())
@@ -5754,6 +5783,9 @@ pub async fn get_all_libraries(
                                 .unwrap_or_else(|| "Unknown".to_string()),
                             vendor,
                             vendor_logo_path,
+                            vendor_category,
+                            vendor_category_en,
+                            vendor_category_order,
                             icon_path,
                             path: path.to_string_lossy().to_string(),
                             location: location.to_string(),
@@ -7409,6 +7441,9 @@ mod block_package_tests {
                 "version": "1.0.0",
                 "author": "CKYAN",
                 "vendor": "Emakefun",
+                "vendor_category": "智能模块",
+                "vendor_category_en": "Smart Modules",
+                "vendor_category_order": 5,
                 "icon": "assets/icon.png",
                 "vendor_logo": "assets/emakefun.png",
                 "description": "BMP280",
@@ -7423,6 +7458,9 @@ mod block_package_tests {
         .unwrap();
         assert_eq!(gitee["libraries"][0]["url"], "gitee-raw://manong1234/makerlib/master#emakefun_bmp280");
         assert_eq!(gitee["libraries"][0]["icon_url"], "https://gitee.com/manong1234/makerlib/raw/master/emakefun_bmp280/assets/icon.png");
+        assert_eq!(gitee["libraries"][0]["vendor_category"], "智能模块");
+        assert_eq!(gitee["libraries"][0]["vendor_category_en"], "Smart Modules");
+        assert_eq!(gitee["libraries"][0]["vendor_category_order"], 5);
         let github: serde_json::Value = serde_json::from_str(
             &rewrite_registry_index_payload(&sample, RepoHost::GitHub, "ovoVHV", "CK-Libraries", "main").unwrap(),
         )
@@ -7435,6 +7473,9 @@ mod block_package_tests {
             github["libraries"][0]["vendor_logo_url"],
             "https://raw.githubusercontent.com/ovoVHV/CK-Libraries/main/emakefun_bmp280/assets/emakefun.png"
         );
+        assert_eq!(github["libraries"][0]["vendor_category"], "智能模块");
+        assert_eq!(github["libraries"][0]["vendor_category_en"], "Smart Modules");
+        assert_eq!(github["libraries"][0]["vendor_category_order"], 5);
     }
 
     #[test]

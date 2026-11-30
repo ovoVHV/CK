@@ -1,0 +1,4 @@
+CK LAB V1.0.74
+
+- 库管理器新增通用可扩展的厂商二级分类筛选：在已安装与在线获取中点击声明子分类的品牌页签（如 Emakefun），下方自动显示“全部 + 分类（含数量）”筛选栏，并在库卡片上显示所属分类徽标
+- 双端云端库与本地 library.json / registry.json 统一支持 vendor_category、vendor_category_en 与 vendor_category_order 字段；Emakefun 全部 48 个库已按官方文档划分为基础输入模块、传感器、执行器、显示器与智能模块，后续新增品牌无需修改软件代码即可扩展子分类

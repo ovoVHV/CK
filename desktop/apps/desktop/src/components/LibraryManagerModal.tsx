@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AlertCircle, BookOpen, Box, Building2, CheckCircle2, ChevronDown, Clock3, Cloud, Copy, Database, DownloadCloud, HardDrive, LayoutGrid, Loader2, Package, RefreshCw, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
+import { AlertCircle, BookOpen, Box, Building2, CheckCircle2, ChevronDown, Clock3, Cloud, Copy, Database, DownloadCloud, Folder, HardDrive, LayoutGrid, Loader2, Package, RefreshCw, Search, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { useHardware } from '../contexts/HardwareContext';
@@ -19,14 +19,20 @@ import {
 } from '../services/cloud_registry_source';
 import {
     filterLibrariesByCategory,
+    filterLibrariesBySubcategory,
     libraryCatalogCategories,
     libraryHasBrandVisual,
     libraryRowImageSource,
+    librarySubcategoryLabel,
     libraryVendorName,
+    libraryVendorSubcategories,
     resolveActiveLibraryCategory,
+    resolveActiveLibrarySubcategory,
     type LibraryCatalogCategory,
     type LibraryCatalogCategoryId,
     type LibraryCatalogIdentityInput,
+    type LibraryCatalogSubcategory,
+    type LibraryCatalogSubcategoryId,
     type LibraryImageRef,
 } from '../services/library_catalog_identity';
 import { PackageQualityReportPanel, PackageQualityStatusBadge } from './PackageQualityReportPanel';
@@ -82,6 +88,9 @@ interface RegistryLibrary {
     version: string;
     author?: string;
     vendor?: string;
+    vendor_category?: string;
+    vendor_category_en?: string;
+    vendor_category_order?: number;
     vendor_logo_url?: string;
     icon_url?: string;
     icon?: string;
@@ -357,6 +366,86 @@ function LibraryVendorBadge({ lib }: { lib: LibraryCatalogIdentityInput }) {
     );
 }
 
+function LibrarySubcategoryBadge({
+    lib,
+    language,
+}: {
+    lib: LibraryCatalogIdentityInput;
+    language: string;
+}) {
+    const label = librarySubcategoryLabel(lib, language);
+    if (!label) return null;
+    return (
+        <span
+            className="inline-flex items-center rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap text-slate-600 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-300"
+            data-ck-role="library-subcategory-badge"
+        >
+            {label}
+        </span>
+    );
+}
+
+function LibrarySubcategoryBar({
+    subcategories,
+    activeId,
+    onSelect,
+    language,
+    t,
+}: {
+    subcategories: LibraryCatalogSubcategory[];
+    activeId: LibraryCatalogSubcategoryId;
+    onSelect: (id: LibraryCatalogSubcategoryId) => void;
+    language: string;
+    t: (key: string, options?: Record<string, unknown>) => string;
+}) {
+    if (subcategories.length <= 1) return null;
+    return (
+        <div
+            className="flex items-center gap-1.5 border-b border-slate-100 py-2 overflow-x-auto dark:border-slate-800/80"
+            role="group"
+            aria-label={t('manager.catalog.subcategoryFilterAria')}
+            data-ck-role="library-subcategory-bar"
+        >
+            {subcategories.map((subcategory) => {
+                const label = subcategory.id === 'all'
+                    ? t('manager.catalog.all')
+                    : subcategory.id === 'uncategorized'
+                        ? t('manager.catalog.uncategorized')
+                        : (librarySubcategoryLabel(subcategory, language) || subcategory.id.replace(/^cat:/, ''));
+                const active = activeId === subcategory.id;
+                const Icon = subcategory.id === 'all' ? LayoutGrid : Folder;
+                return (
+                    <button
+                        key={subcategory.id}
+                        type="button"
+                        aria-pressed={active}
+                        title={label}
+                        data-ck-subcategory-id={subcategory.id}
+                        onClick={() => onSelect(subcategory.id)}
+                        className={`inline-flex h-7 max-w-48 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-semibold transition-colors ${
+                            active
+                                ? 'border-brand-300 bg-brand-50 text-[var(--accent)] dark:border-brand-700 dark:bg-brand-950/45 dark:text-brand-300'
+                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-900/60 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                        }`}
+                    >
+                        <Icon size={12} aria-hidden="true" className="shrink-0" />
+                        <span className="truncate">{label}</span>
+                        <span
+                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-mono leading-none ${
+                                active
+                                    ? 'bg-brand-100 text-brand-700 dark:bg-brand-900/60 dark:text-brand-200'
+                                    : 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400'
+                            }`}
+                        >
+                            {subcategory.count}
+                        </span>
+                    </button>
+                );
+            })}
+        </div>
+    );
+}
+
 export const LibraryManagerModal = ({
     isOpen,
     onClose,
@@ -371,8 +460,9 @@ export const LibraryManagerModal = ({
     // This component builds a number of dynamic namespace paths (for example
     // `manager.operation.*`). Keep the runtime translator typed broadly here;
     // the resource parity tests still validate every concrete key.
-    const { t: translate } = useTranslation('libraries');
+    const { t: translate, i18n } = useTranslation('libraries');
     const t = translate as unknown as (key: string, options?: Record<string, unknown>) => string;
+    const language = i18n.resolvedLanguage || i18n.language || 'zh-CN';
     const {
         availableLibraries,
         reloadLibraries,
@@ -386,7 +476,9 @@ export const LibraryManagerModal = ({
     const [tab, setTab] = useState<TabType>('installed');
     const [discoverKind, setDiscoverKind] = useState<DiscoverKind>('blocks');
     const [installedCategoryId, setInstalledCategoryId] = useState<LibraryCatalogCategoryId>('all');
+    const [installedSubcategoryId, setInstalledSubcategoryId] = useState<LibraryCatalogSubcategoryId>('all');
     const [cloudCategoryId, setCloudCategoryId] = useState<LibraryCatalogCategoryId>('all');
+    const [cloudSubcategoryId, setCloudSubcategoryId] = useState<LibraryCatalogSubcategoryId>('all');
     const [selectedLibs, setSelectedLibs] = useState<string[]>([]);
     const [deletingLib, setDeletingLib] = useState<string | null>(null);
     const [bulkDeletingLibs, setBulkDeletingLibs] = useState(false);
@@ -473,13 +565,33 @@ export const LibraryManagerModal = ({
         installedCategories,
         installedCategoryId,
     );
+    const installedInCategory = useMemo(
+        () => filterLibrariesByCategory(availableLibraries, activeInstalledCategory),
+        [activeInstalledCategory, availableLibraries],
+    );
+    const installedSubcategories = useMemo(
+        () => (activeInstalledCategory.startsWith('vendor:')
+            ? libraryVendorSubcategories(installedInCategory)
+            : []),
+        [activeInstalledCategory, installedInCategory],
+    );
+    const activeInstalledSubcategory = resolveActiveLibrarySubcategory(
+        installedSubcategories,
+        installedSubcategoryId,
+    );
     const filteredUserLibraries = useMemo(
-        () => filterLibrariesByCategory(userLibraries, activeInstalledCategory),
-        [activeInstalledCategory, userLibraries],
+        () => filterLibrariesBySubcategory(
+            filterLibrariesByCategory(userLibraries, activeInstalledCategory),
+            activeInstalledSubcategory,
+        ),
+        [activeInstalledCategory, activeInstalledSubcategory, userLibraries],
     );
     const filteredProtectedLibraries = useMemo(
-        () => filterLibrariesByCategory(protectedLibraries, activeInstalledCategory),
-        [activeInstalledCategory, protectedLibraries],
+        () => filterLibrariesBySubcategory(
+            filterLibrariesByCategory(protectedLibraries, activeInstalledCategory),
+            activeInstalledSubcategory,
+        ),
+        [activeInstalledCategory, activeInstalledSubcategory, protectedLibraries],
     );
 
     const installedLibKeys = useMemo(() => {
@@ -537,19 +649,40 @@ export const LibraryManagerModal = ({
         [boardCompatibleCloud],
     );
     const activeCloudCategory = resolveActiveLibraryCategory(cloudCategories, cloudCategoryId);
+    const cloudInCategory = useMemo(
+        () => filterLibrariesByCategory(boardCompatibleCloud, activeCloudCategory),
+        [activeCloudCategory, boardCompatibleCloud],
+    );
+    const cloudSubcategories = useMemo(
+        () => (activeCloudCategory.startsWith('vendor:')
+            ? libraryVendorSubcategories(cloudInCategory)
+            : []),
+        [activeCloudCategory, cloudInCategory],
+    );
+    const activeCloudSubcategory = resolveActiveLibrarySubcategory(
+        cloudSubcategories,
+        cloudSubcategoryId,
+    );
 
     const visibleCloud = useMemo(() => {
-        const inCategory = filterLibrariesByCategory(boardCompatibleCloud, activeCloudCategory);
+        const inSubcategory = filterLibrariesBySubcategory(cloudInCategory, activeCloudSubcategory);
         const filtered = cloudQuery
-            ? inCategory.filter((lib) => {
+            ? inSubcategory.filter((lib) => {
                 const query = k(cloudQuery);
-                return [lib.name, lib.author, lib.vendor, lib.sentence, lib.description]
-                    .some((value) => k(value).includes(query));
+                return [
+                    lib.name,
+                    lib.author,
+                    lib.vendor,
+                    lib.vendor_category,
+                    lib.vendor_category_en,
+                    lib.sentence,
+                    lib.description,
+                ].some((value) => k(value).includes(query));
             })
-            : inCategory;
+            : inSubcategory;
 
         return cloudQuery ? filtered.slice(0, 300) : filtered.slice(0, 100);
-    }, [activeCloudCategory, boardCompatibleCloud, cloudQuery]);
+    }, [activeCloudSubcategory, cloudInCategory, cloudQuery]);
 
     const installedArduinoNormalized = useMemo(() => {
         const out: Record<string, string> = {};
@@ -1459,9 +1592,21 @@ export const LibraryManagerModal = ({
                             <LibraryCategoryBar
                                 categories={installedCategories}
                                 activeId={activeInstalledCategory}
-                                onSelect={setInstalledCategoryId}
+                                onSelect={(id) => {
+                                    setInstalledCategoryId(id);
+                                    setInstalledSubcategoryId('all');
+                                }}
                                 t={t}
                             />
+                            {activeInstalledCategory.startsWith('vendor:') && (
+                                <LibrarySubcategoryBar
+                                    subcategories={installedSubcategories}
+                                    activeId={activeInstalledSubcategory}
+                                    onSelect={setInstalledSubcategoryId}
+                                    language={language}
+                                    t={t}
+                                />
+                            )}
                             {filteredUserLibraries.length > 0 && (
                                 <>
                                     <div className="flex items-center justify-between mb-2">
@@ -1503,6 +1648,7 @@ export const LibraryManagerModal = ({
                                                                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                                                                     <div className="font-semibold truncate">{lib.name}</div>
                                                                     <LibraryVendorBadge lib={lib} />
+                                                                    <LibrarySubcategoryBadge lib={lib} language={language} />
                                                                     <PackageQualityStatusBadge report={lib.quality_report} />
                                                                     <BlockPackagePassportBadge library={lib} />
                                                                     {(activation.executablePresent || activation.state === 'declarative-safe') && (
@@ -1566,6 +1712,7 @@ export const LibraryManagerModal = ({
                                                                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                                                                     <div className="font-semibold truncate">{lib.name}</div>
                                                                     <LibraryVendorBadge lib={lib} />
+                                                                    <LibrarySubcategoryBadge lib={lib} language={language} />
                                                                     <PackageQualityStatusBadge report={lib.quality_report} />
                                                                     <BlockPackagePassportBadge library={lib} />
                                                                     {(activation.executablePresent || activation.state === 'declarative-safe') && (
@@ -1721,14 +1868,26 @@ export const LibraryManagerModal = ({
                             <LibraryCategoryBar
                                 categories={cloudCategories}
                                 activeId={activeCloudCategory}
-                                onSelect={setCloudCategoryId}
+                                onSelect={(id) => {
+                                    setCloudCategoryId(id);
+                                    setCloudSubcategoryId('all');
+                                }}
                                 t={t}
                             />
+                            {activeCloudCategory.startsWith('vendor:') && (
+                                <LibrarySubcategoryBar
+                                    subcategories={cloudSubcategories}
+                                    activeId={activeCloudSubcategory}
+                                    onSelect={setCloudSubcategoryId}
+                                    language={language}
+                                    t={t}
+                                />
+                            )}
 
                             <div className="space-y-2">
                                 {visibleCloud.length === 0 && (
                                     <div className="text-sm text-slate-500 border border-slate-200 dark:border-slate-700 rounded-lg p-3">
-                                        {boardCompatibleCloud.length > 0 && activeCloudCategory !== 'all'
+                                        {boardCompatibleCloud.length > 0 && (activeCloudCategory !== 'all' || activeCloudSubcategory !== 'all')
                                             ? t('manager.catalog.emptyCategory')
                                             : t('manager.noInstallable')}
                                     </div>
@@ -1763,6 +1922,7 @@ export const LibraryManagerModal = ({
                                                 <div className="flex flex-wrap items-center gap-2 min-w-0">
                                                     <div className="font-semibold truncate">{lib.name}</div>
                                                     <LibraryVendorBadge lib={lib} />
+                                                    <LibrarySubcategoryBadge lib={lib} language={language} />
                                                 </div>
                                                 <div className="text-xs text-slate-500 truncate">v{lib.version}{lib.author ? ` · ${lib.author}` : ''}</div>
                                                 {summary && libraryHasBrandVisual(lib) ? (

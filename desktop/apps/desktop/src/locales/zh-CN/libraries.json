@@ -10,6 +10,8 @@
       "all": "全部",
       "general": "通用库",
       "categoryFilterAria": "按品牌分类筛选积木库",
+      "subcategoryFilterAria": "按厂商子分类筛选积木库",
+      "uncategorized": "其他",
       "emptyCategory": "当前分类下暂无积木库"
     },
     "installedBlocks": "你安装的 CK 积木库",

@@ -5,6 +5,9 @@
     maintainer?: string;
     vendor?: string;
     vendor_logo?: string;
+    vendor_category?: string;
+    vendor_category_en?: string;
+    vendor_category_order?: number;
     icon?: string;
     sentence?: string;
     paragraph?: string;
@@ -317,6 +320,9 @@ export interface LibraryInfo {
     version: string;
     vendor?: string;
     vendor_logo_path?: string;
+    vendor_category?: string;
+    vendor_category_en?: string;
+    vendor_category_order?: number;
     icon_path?: string;
     path: string;
     location: "Bundled" | "BoardPackage" | "Board" | "Arch" | "Global";

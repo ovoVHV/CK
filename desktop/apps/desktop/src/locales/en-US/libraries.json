@@ -10,6 +10,8 @@
       "all": "All",
       "general": "General",
       "categoryFilterAria": "Filter block libraries by brand",
+      "subcategoryFilterAria": "Filter block libraries by vendor category",
+      "uncategorized": "Other",
       "emptyCategory": "No block libraries in this category"
     },
     "installedBlocks": "Your installed CK block libraries",
