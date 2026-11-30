@@ -240,6 +240,23 @@ const svgPaintScope = (svg: SVGSVGElement): string => {
     return scope;
 };
 
+const resolveOwnerSvg = (element: Element | null | undefined): SVGSVGElement | null => {
+    if (!element) return null;
+    const owner = (element as SVGGraphicsElement).ownerSVGElement;
+    if (owner) return owner;
+    if (typeof element.closest === 'function') {
+        const nearest = element.closest('svg');
+        return nearest ? (nearest as SVGSVGElement) : null;
+    }
+    return null;
+};
+
+const extractSvgPaintRefId = (value: string | null | undefined): string | null => {
+    if (!value) return null;
+    const match = String(value).trim().match(/^url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)$/i);
+    return match ? match[2] : null;
+};
+
 const skinDefs = (svg: SVGSVGElement): SVGDefsElement => {
     const existing = Array.from(svg.children).find(child => (
         child.tagName.toLowerCase() === 'defs' && child.getAttribute('data-ck-block-skin-defs') === 'true'
@@ -303,7 +320,7 @@ const ensureAnimatedFlowGradient = (
     const id = `${svgPaintScope(svg)}-${style}-flow-${kind}`;
     const shouldAnimate = allowMotion && !prefersReducedMotion();
     const existing = svg.querySelector(`[id="${id}"]`) as SVGLinearGradientElement | null;
-    if (existing) {
+    if (existing && existing.parentElement?.tagName.toLowerCase() === 'defs' && existing.querySelector('stop')) {
         const existingAnim = existing.querySelector('animateTransform');
         if (shouldAnimate && !existingAnim) {
             existing.appendChild(createFlowGradientAnimation(style, kind));
@@ -311,8 +328,15 @@ const ensureAnimatedFlowGradient = (
             existingAnim.remove();
         }
         existing.setAttribute('data-ck-animated', shouldAnimate ? 'true' : 'false');
+        if (shouldAnimate) {
+            const svgAnimCtrl = svg as unknown as { animationsPaused?: () => boolean; unpauseAnimations?: () => void };
+            if (typeof svgAnimCtrl.animationsPaused === 'function' && svgAnimCtrl.animationsPaused()) {
+                try { svgAnimCtrl.unpauseAnimations?.(); } catch { }
+            }
+        }
         return `url(#${id})`;
     }
+    existing?.remove();
 
     const [dx, dy] = flowGradientVector(kind);
     const defs = skinDefs(svg);
@@ -400,13 +424,15 @@ const skinPathFill = (
     style: BlocklyVisualStyle,
 ): string => {
     if (style === 'original' || style === 'pastel') return colour;
-    const svg = (path as SVGGraphicsElement).ownerSVGElement;
+    const svg = resolveOwnerSvg(path);
     const parsed = parseColour(colour);
     if (!svg || !parsed) return colour;
 
     const safeColour = colour.replace(/[^0-9a-z]/gi, '').toLowerCase();
     const id = `${svgPaintScope(svg)}-${style}-${safeColour}`;
-    if (svg.querySelector(`[id="${id}"]`)) return `url(#${id})`;
+    const existing = svg.querySelector(`[id="${id}"]`);
+    if (existing && existing.parentElement?.tagName.toLowerCase() === 'defs') return `url(#${id})`;
+    existing?.remove();
 
     const defs = skinDefs(svg);
     if (style === 'sticker') {
@@ -1220,13 +1246,19 @@ const paintRoot = (
             ? shadowBase || regularColour
             : resolveBlocklyShadowSkinColour(regularColour, style)
         : regularColour;
+    const ownerSvg = resolveOwnerSvg(path);
     const surfaceFill = (isDynamicGlowSkin(style) && !shadow)
-        ? (ensureAnimatedFlowGradient((path as SVGGraphicsElement).ownerSVGElement, style, 'body', allowMotion)
+        ? (ensureAnimatedFlowGradient(ownerSvg, style, 'body', allowMotion)
             || skinPathFill(path, transformed, style))
         : skinPathFill(path, transformed, style);
     path.setAttribute('fill', surfaceFill);
-    if (style === 'original') path.style.removeProperty('fill');
-    else path.style.setProperty('fill', surfaceFill, 'important');
+    if (style === 'original') {
+        path.style.removeProperty('fill');
+        delete path.dataset.ckVisualScope;
+    } else {
+        path.style.setProperty('fill', surfaceFill, 'important');
+        path.dataset.ckVisualScope = ownerSvg ? svgPaintScope(ownerSvg) : '';
+    }
     path.dataset.ckVisualStyle = style;
     path.dataset.ckShadowBlock = shadow ? 'true' : 'false';
     const rootStyle = (root as SvgLike).style;
@@ -1244,7 +1276,7 @@ const paintRoot = (
         rootStyle.setProperty('--ck-block-skin-label', resolveBlocklySkinTextColour(transformed, style));
         rootStyle.setProperty('--ck-block-skin-surface', labelSurface);
         if (isDynamicGlowSkin(style) && !shadow) {
-            const strokeUrl = ensureAnimatedFlowGradient((path as SVGGraphicsElement).ownerSVGElement, style, 'stroke', allowMotion);
+            const strokeUrl = ensureAnimatedFlowGradient(ownerSvg, style, 'stroke', allowMotion);
             if (strokeUrl) rootStyle.setProperty('--ck-block-skin-stroke', strokeUrl);
             else rootStyle.removeProperty('--ck-block-skin-stroke');
         } else {
@@ -1253,6 +1285,43 @@ const paintRoot = (
     }
     paintFieldSurfaces(root, style);
     return true;
+};
+
+/**
+ * O(1) verification whether a block root in the live DOM is missing or stale
+ * for the active skin (for example, after flyout DOM rebuilds, attribute resets
+ * or SVG reparenting).
+ */
+export const blockNeedsVisualSkinPaint = (
+    root: Element | null | undefined,
+    block: BlockLike | undefined,
+    style: BlocklyVisualStyle,
+): boolean => {
+    if (!root || !isElement(root)) return false;
+    if (!root.classList.contains('blocklyBlock') || root.classList.contains('blocklyInsertionMarker')) return false;
+    const path = directMainPath(root);
+    if (!path) return false;
+    if (style === 'original') {
+        return Boolean(path.dataset.ckVisualStyle && path.dataset.ckVisualStyle !== 'original');
+    }
+    if (path.dataset.ckVisualStyle !== style) return true;
+    const shadow = isShadowBlock(root, block);
+    if ((path.dataset.ckShadowBlock === 'true') !== shadow) return true;
+    const inlineFill = path.style.getPropertyValue('fill').trim();
+    if (!inlineFill) return true;
+
+    const ownerSvg = resolveOwnerSvg(path);
+    if (ownerSvg && path.dataset.ckVisualScope !== svgPaintScope(ownerSvg)) return true;
+    const fillRefId = extractSvgPaintRefId(inlineFill);
+    if (fillRefId && ownerSvg && !ownerSvg.querySelector(`[id="${fillRefId}"]`)) return true;
+
+    if (isDynamicGlowSkin(style) && !shadow) {
+        const strokeUrl = (root as SvgLike).style.getPropertyValue('--ck-block-skin-stroke').trim();
+        if (ownerSvg && !strokeUrl) return true;
+        const strokeRefId = extractSvgPaintRefId(strokeUrl);
+        if (strokeRefId && ownerSvg && !ownerSvg.querySelector(`[id="${strokeRefId}"]`)) return true;
+    }
+    return false;
 };
 
 /**
@@ -1312,11 +1381,12 @@ export const applyBlocklyVisualSkin = (
 export const applyBlocklyVisualSkinToBlocks = (
     blocks: Iterable<BlockLike>,
     style: BlocklyVisualStyle,
+    allowMotion = true,
 ): number => {
     let painted = 0;
     for (const block of blocks) {
         const root = block.getSvgRoot?.();
-        if (root && paintRoot(root, block, style)) painted += 1;
+        if (root && paintRoot(root, block, style, allowMotion)) painted += 1;
     }
     return painted;
 };
@@ -1326,9 +1396,10 @@ export const applyBlocklyVisualSkinToRoots = (
     roots: Iterable<Element>,
     style: BlocklyVisualStyle,
     resolveBlock?: (root: Element) => BlockLike | undefined,
+    allowMotion = true,
 ): number => {
     let painted = 0;
-    for (const root of roots) if (paintRoot(root, resolveBlock?.(root), style)) painted += 1;
+    for (const root of roots) if (paintRoot(root, resolveBlock?.(root), style, allowMotion)) painted += 1;
     return painted;
 };
 

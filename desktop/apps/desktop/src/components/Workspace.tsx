@@ -329,7 +329,13 @@ import {
     readBlocklyVisualStyle,
     type BlocklyVisualStyle,
 } from '../services/blockly_visual_style';
-import { applyBlocklyVisualSkin, applyBlocklyVisualSkinToBlocks, applyBlocklyVisualSkinToRoots } from '../services/blockly_visual_skin';
+import {
+    applyBlocklyVisualSkin,
+    applyBlocklyVisualSkinToBlocks,
+    applyBlocklyVisualSkinToRoots,
+    blockNeedsVisualSkinPaint,
+    DYNAMIC_SKIN_ANIMATION_BLOCK_LIMIT,
+} from '../services/blockly_visual_skin';
 import { createBlocklyEditScheduler } from '../services/blockly_edit_scheduler';
 import { installBlocklyViewportCulling } from '../services/blockly_viewport';
 import { countSerializedBlocks, loadBlocklyWorkspaceProgressively, type BlocklyLoadProgress } from '../services/blockly_progressive_load';
@@ -6573,7 +6579,8 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
                 }
             }
             if (seen.size > 0 && blocklyVisualStyleRef.current !== 'original') {
-                applyBlocklyVisualSkinToBlocks(seen, blocklyVisualStyleRef.current);
+                const allowMotion = (ws.getAllBlocks?.(false)?.length ?? 0) <= DYNAMIC_SKIN_ANIMATION_BLOCK_LIMIT;
+                applyBlocklyVisualSkinToBlocks(seen, blocklyVisualStyleRef.current, allowMotion);
             }
         };
         const changeListener = (e: any) => {
@@ -6582,6 +6589,17 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             const evType = String(e?.type || '');
             if (evType === 'toolbox_item_select' || evType === 'click' || evType === 'drag' || evType === 'viewport_change') {
                 scheduleFlyoutPinSync();
+            }
+            if (
+                blocklyVisualStyleRef.current !== 'original'
+                && (evType === 'toolbox_item_select'
+                    || evType === 'theme_change'
+                    || evType === 'var_create'
+                    || evType === 'var_delete'
+                    || evType === 'var_rename'
+                    || evType === 'var_type_change')
+            ) {
+                repaintBlocklyVisualSkin(ws);
             }
             if (evType === 'move' || evType === 'create' || evType === 'delete' || evType === 'drag' || evType === 'finished_loading') {
                 syncOrphanBlockVisuals(ws);
@@ -6759,10 +6777,10 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
         }
     }, [blocklyVisualStyle, refreshToolboxCategoryStyles, repaintBlocklyVisualSkin, resolvedTheme]);
 
-    // Blockly creates/removes SVG nodes while loading a project, opening a
-    // toolbox category, and dragging a new block. Keep the paint layer in sync
-    // without observing attributes (the painter itself changes fill attributes,
-    // so attribute observation would create a feedback loop).
+    // Blockly creates/removes SVG nodes while loading a project, opening or
+    // rebuilding a flyout, dragging a block, or handling theme/focus changes.
+    // Observe every workspace/flyout SVG layer and heal attribute resets while
+    // suppressing self-triggered mutations so there is zero feedback loop.
     useEffect(() => {
         const workspace = blocklyWorkspace;
         const parentSvg = workspace?.getParentSvg?.();
@@ -6772,48 +6790,184 @@ export default function Workspace({ projectPath, onBack, onProjectOpenListenerRe
             if (!id) return undefined;
             const mainBlock = workspace.getBlockById(id);
             if (mainBlock) return mainBlock;
-            const flyoutWs = (workspace.getToolbox?.()?.getFlyout?.() as any)?.getWorkspace?.()
-                || (workspace.getFlyout?.() as any)?.getWorkspace?.();
-            return flyoutWs?.getBlockById?.(id) || undefined;
+            const toolboxFlyoutWs = (workspace.getToolbox?.()?.getFlyout?.() as any)?.getWorkspace?.();
+            const workspaceFlyoutWs = (workspace.getFlyout?.() as any)?.getWorkspace?.();
+            return toolboxFlyoutWs?.getBlockById?.(id) || workspaceFlyoutWs?.getBlockById?.(id) || undefined;
+        };
+        let isApplyingSkinMutations = false;
+        const observedSvgs = new Set<Element>();
+        const collectObservedSvgs = (): Element[] => {
+            const targets = new Set<Element>([parentSvg]);
+            const dragSurfaceSvg = (workspace as any).getBlockDragSurface?.()?.getSvgRoot?.();
+            if (dragSurfaceSvg instanceof Element) targets.add(dragSurfaceSvg);
+            const toolboxFlyout = workspace.getToolbox?.()?.getFlyout?.() as any;
+            const workspaceFlyout = workspace.getFlyout?.() as any;
+            for (const flyout of [toolboxFlyout, workspaceFlyout]) {
+                const flyoutWsSvg = flyout?.getWorkspace?.()?.getParentSvg?.();
+                if (flyoutWsSvg instanceof Element) targets.add(flyoutWsSvg);
+                if (flyout?.svgGroup_ instanceof Element) targets.add(flyout.svgGroup_);
+            }
+            const injectionDiv = workspace.getInjectionDiv?.();
+            if (injectionDiv instanceof Element) {
+                for (const flyoutSvg of injectionDiv.querySelectorAll('svg.blocklyFlyout')) {
+                    targets.add(flyoutSvg);
+                }
+            }
+            return Array.from(targets);
         };
         const observer = new MutationObserver((mutations) => {
             // Theme transitions explicitly repaint the full workspace. Fresh
             // original-style SVG and viewport parking/restoration need no skin
             // work, especially not a descendant scan on every reparented stack.
-            if (blocklyVisualStyleRef.current === 'original') return;
+            if (isApplyingSkinMutations || blocklyVisualStyleRef.current === 'original') return;
+            const currentStyle = blocklyVisualStyleRef.current;
             const roots = new Set<Element>();
+            let fullResync = false;
+            let flyoutSweep = false;
             for (const mutation of mutations) {
-                const target = mutation.target instanceof Element
-                    ? mutation.target
-                    : mutation.target.parentElement;
-                const owner = target?.closest('.blocklyBlock');
-                if (owner) roots.add(owner);
-                for (const node of mutation.addedNodes) {
-                    if (!(node instanceof Element)) continue;
-                    if (node.matches('.blocklyBlock')) roots.add(node);
-                    for (const root of node.querySelectorAll('.blocklyBlock')) roots.add(root);
+                if (mutation.type === 'childList') {
+                    for (const removed of mutation.removedNodes) {
+                        if (!(removed instanceof Element)) continue;
+                        if (
+                            removed.getAttribute('data-ck-block-skin-defs') === 'true'
+                            || /^ck-skin-/i.test(removed.id || '')
+                            || (removed.tagName.toLowerCase() === 'defs' && Boolean(removed.querySelector?.('[id^="ck-skin-"]')))
+                        ) {
+                            fullResync = true;
+                            break;
+                        }
+                    }
+                    if (fullResync) break;
+                    const target = mutation.target instanceof Element
+                        ? mutation.target
+                        : mutation.target.parentElement;
+                    if (target?.closest?.('[data-ck-viewport-parking="true"]')) continue;
+                    const owner = target?.closest('.blocklyBlock');
+                    if (owner) roots.add(owner);
+                    for (const node of mutation.addedNodes) {
+                        if (!(node instanceof Element)) continue;
+                        if (node.matches('.blocklyBlock')) {
+                            if (blockNeedsVisualSkinPaint(node, resolveBlockForRoot(node), currentStyle)) {
+                                roots.add(node);
+                                for (const root of node.querySelectorAll('.blocklyBlock')) roots.add(root);
+                            }
+                            continue;
+                        }
+                        for (const root of node.querySelectorAll('.blocklyBlock')) roots.add(root);
+                    }
+                } else if (mutation.type === 'attributes') {
+                    const target = mutation.target instanceof Element
+                        ? mutation.target
+                        : mutation.target.parentElement;
+                    if (!target) continue;
+                    if (target.classList.contains('blocklyFlyout')) {
+                        flyoutSweep = true;
+                        continue;
+                    }
+                    const owner = target.closest('.blocklyBlock');
+                    if (owner && blockNeedsVisualSkinPaint(owner, resolveBlockForRoot(owner), currentStyle)) {
+                        roots.add(owner);
+                    }
                 }
             }
-            const colourMap = extensionBlockColoursRef.current;
-            roots.forEach((root) => {
-                const block = resolveBlockForRoot(root) as any;
-                if (!block) return;
-                const colour = colourMap.get(String(block.type || ''));
-                if (colour && String(block.getColour?.() || '').toLowerCase() !== colour.toLowerCase()) {
-                    try { block.setColour?.(colour); } catch { }
-                } else if (!colour) {
-                    syncExtensionBlockVisualColour(block);
+            if (fullResync) {
+                isApplyingSkinMutations = true;
+                try {
+                    repaintBlocklyVisualSkin(workspace);
+                } finally {
+                    observer.takeRecords();
+                    isApplyingSkinMutations = false;
                 }
-            });
-            applyBlocklyVisualSkinToRoots(roots, blocklyVisualStyleRef.current, resolveBlockForRoot);
+                return;
+            }
+            if (flyoutSweep) {
+                for (const svg of observedSvgs) {
+                    if (!svg.classList.contains('blocklyFlyout')) continue;
+                    for (const root of svg.querySelectorAll('.blocklyBlock')) {
+                        if (blockNeedsVisualSkinPaint(root, resolveBlockForRoot(root), currentStyle)) {
+                            roots.add(root);
+                        }
+                    }
+                }
+            }
+            if (roots.size === 0) return;
+            const allowMotion = (workspace.getAllBlocks?.(false)?.length ?? 0) <= DYNAMIC_SKIN_ANIMATION_BLOCK_LIMIT;
+            isApplyingSkinMutations = true;
+            try {
+                const colourMap = extensionBlockColoursRef.current;
+                roots.forEach((root) => {
+                    const block = resolveBlockForRoot(root) as any;
+                    if (!block) return;
+                    const colour = colourMap.get(String(block.type || ''));
+                    if (colour && String(block.getColour?.() || '').toLowerCase() !== colour.toLowerCase()) {
+                        try { block.setColour?.(colour); } catch { }
+                    } else if (!colour) {
+                        syncExtensionBlockVisualColour(block);
+                    }
+                });
+                applyBlocklyVisualSkinToRoots(roots, blocklyVisualStyleRef.current, resolveBlockForRoot, allowMotion);
+            } finally {
+                observer.takeRecords();
+                isApplyingSkinMutations = false;
+            }
         });
-        observer.observe(parentSvg, { childList: true, subtree: true });
-        const dragSurfaceSvg = (workspace as any).getBlockDragSurface?.()?.getSvgRoot?.();
-        if (dragSurfaceSvg instanceof Element && dragSurfaceSvg !== parentSvg) {
-            observer.observe(dragSurfaceSvg, { childList: true, subtree: true });
+        const syncObservedSvgs = () => {
+            for (const svg of collectObservedSvgs()) {
+                if (observedSvgs.has(svg)) continue;
+                observedSvgs.add(svg);
+                observer.observe(svg, {
+                    childList: true,
+                    subtree: true,
+                    attributes: true,
+                    attributeFilter: ['fill', 'class', 'style'],
+                });
+            }
+        };
+        syncObservedSvgs();
+        const injectionDiv = workspace.getInjectionDiv?.();
+        const layerObserver = injectionDiv instanceof Element
+            ? new MutationObserver(() => {
+                syncObservedSvgs();
+                if (blocklyVisualStyleRef.current !== 'original') {
+                    scheduleBlocklyVisualSkin(workspace);
+                }
+            })
+            : null;
+        if (injectionDiv instanceof Element && layerObserver) {
+            layerObserver.observe(injectionDiv, { childList: true, subtree: false });
         }
+        const recoverVisualSkin = () => {
+            syncObservedSvgs();
+            if (blocklyVisualStyleRef.current !== 'original') {
+                repaintBlocklyVisualSkin(workspace);
+            }
+        };
+        const handleVisibilityChange = () => {
+            if (!document.hidden) recoverVisualSkin();
+        };
+        const handleEscapeKey = (event: KeyboardEvent) => {
+            if (event.key === 'Escape' && blocklyVisualStyleRef.current !== 'original') {
+                scheduleBlocklyVisualSkin(workspace);
+            }
+        };
+        const motionMedia = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            ? window.matchMedia('(prefers-reduced-motion: reduce)')
+            : null;
+        window.addEventListener('focus', recoverVisualSkin);
+        document.addEventListener('visibilitychange', handleVisibilityChange);
+        window.addEventListener('keydown', handleEscapeKey, true);
+        window.addEventListener('keyup', handleEscapeKey, true);
+        motionMedia?.addEventListener?.('change', recoverVisualSkin);
         repaintBlocklyVisualSkin(workspace);
-        return () => observer.disconnect();
+        return () => {
+            observer.disconnect();
+            layerObserver?.disconnect();
+            window.removeEventListener('focus', recoverVisualSkin);
+            document.removeEventListener('visibilitychange', handleVisibilityChange);
+            window.removeEventListener('keydown', handleEscapeKey, true);
+            window.removeEventListener('keyup', handleEscapeKey, true);
+            motionMedia?.removeEventListener?.('change', recoverVisualSkin);
+        };
     }, [blocklyWorkspace, repaintBlocklyVisualSkin, scheduleBlocklyVisualSkin]);
 
     // Dynamic Board Update (Toolbox & Pin Config)

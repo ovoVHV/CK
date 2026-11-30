@@ -1,0 +1,4 @@
+CK LAB V1.0.73
+
+- 修复 Windows 截图（Win+Shift+S）按 Esc 取消、窗口焦点切换或切换积木分类后，Prism 等自定义积木皮肤局部回退到默认配色的渲染问题
+- 完善 Blockly 12 独立 Flyout SVG 监听、跨 SVG 作用域校验与渐变 defs 状态自检，确保切换主题、变量或失焦恢复时自动重绘并保持皮肤完整

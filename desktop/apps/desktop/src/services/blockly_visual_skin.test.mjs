@@ -349,3 +349,47 @@ test('dynamic flow skins translate by exact gradient vector with repeat spread f
         });
     }
 });
+
+test('blockNeedsVisualSkinPaint detects missing fill, svg reparenting, and missing defs gradients while skipping healthy roots', () => {
+    withSvgDom(`
+        <div>
+            <svg id="flyout" class="blocklyFlyout" xmlns="http://www.w3.org/2000/svg">
+                <g class="blocklyBlock"><path class="blocklyPath" fill="#0284c7"/></g>
+            </svg>
+            <svg id="main" class="blocklySvg" xmlns="http://www.w3.org/2000/svg"></svg>
+        </div>
+    `, document => {
+        const flyoutSvg = document.querySelector('#flyout');
+        const mainSvg = document.querySelector('#main');
+        const root = flyoutSvg.querySelector('.blocklyBlock');
+        const path = root.querySelector('.blocklyPath');
+
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), true);
+        assert.equal(skin.applyBlocklyVisualSkinToRoots([root], 'prism'), 1);
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), false);
+
+        // Clearing inline fill or stroke must be detected immediately.
+        path.style.removeProperty('fill');
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), true);
+        assert.equal(skin.applyBlocklyVisualSkinToRoots([root], 'prism'), 1);
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), false);
+
+        root.style.removeProperty('--ck-block-skin-stroke');
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), true);
+        assert.equal(skin.applyBlocklyVisualSkinToRoots([root], 'prism'), 1);
+
+        // Moving a block node into another SVG (e.g., flyout -> drag/main SVG) must trigger rescoping.
+        mainSvg.appendChild(root);
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), true);
+        assert.equal(skin.applyBlocklyVisualSkinToRoots([root], 'prism'), 1);
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), false);
+        assert.equal(mainSvg.querySelectorAll('linearGradient[id*="-prism-flow-"]').length, 2);
+
+        // Removing skin <defs> must trigger regeneration on the next paint check.
+        mainSvg.querySelector('defs[data-ck-block-skin-defs="true"]')?.remove();
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), true);
+        assert.equal(skin.applyBlocklyVisualSkinToRoots([root], 'prism', undefined, false), 1);
+        assert.equal(skin.blockNeedsVisualSkinPaint(root, undefined, 'prism'), false);
+        assert.equal(mainSvg.querySelectorAll('linearGradient[id*="-prism-flow-"] animateTransform').length, 0);
+    });
+});

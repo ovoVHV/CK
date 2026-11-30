@@ -336,3 +336,14 @@ test('flyout pin button prevents focus-blur collapse and guards Blockly autoHide
     assert.match(workspaceSource, /toolboxInst\.autoHide = \(onlyClosePopups: boolean\) => \{\s*if \(isFlyoutPinnedRef\.current\) return;/);
     assert.match(workspaceSource, /flyoutInst\.autoHide = \(onlyClosePopups: boolean\) => \{\s*if \(isFlyoutPinnedRef\.current\) return;/);
 });
+
+test('flyout SVGs are observed and visual skins heal across focus, visibility, and Escape transitions', () => {
+    assert.match(workspaceSource, /querySelectorAll\('svg\.blocklyFlyout'\)/);
+    assert.match(workspaceSource, /blockNeedsVisualSkinPaint\(/);
+    assert.match(workspaceSource, /observer\.takeRecords\(\)/);
+    assert.match(workspaceSource, /window\.addEventListener\('focus', recoverVisualSkin\)/);
+    assert.match(workspaceSource, /document\.addEventListener\('visibilitychange', handleVisibilityChange\)/);
+    assert.match(workspaceSource, /window\.addEventListener\('keydown', handleEscapeKey, true\)/);
+    assert.match(workspaceSource, /window\.addEventListener\('keyup', handleEscapeKey, true\)/);
+    assert.match(workspaceSource, /evType === 'toolbox_item_select'[\s\S]*?repaintBlocklyVisualSkin\(ws\)/);
+});
