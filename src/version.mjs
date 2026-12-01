@@ -1,4 +1,4 @@
-export const ENGINE_VERSION = '1.0.74';
+export const ENGINE_VERSION = '1.0.75';
 export const PROTOCOL_VERSION = 1;
 export const CACHE_SCHEMA = 1;
 export const THREAT_MODEL = 'T1-session';

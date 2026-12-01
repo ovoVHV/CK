@@ -1,4 +1,4 @@
 {
-  "payload": "{\"schema\":1,\"app\":\"ck-build-engine-v91\",\"channel\":\"v1\",\"target\":\"windows-x86_64\",\"version\":\"1.0.66\",\"notes\":\"CK LAB V1.0.66\\n\\n修复首页工程卡片和列表缩略图裁切、溢出的问题。ESP32-C3、RF-Nano 和其他使用竖向图片的开发板均按原比例居中显示。\\n\\n保留 V1.0.65 的第三方库增量编译修复。可在 CK 主页检查更新，无需重新安装板卡核心包。\",\"publishedAt\":\"2026-11-28T08:04:32.827Z\",\"url\":\"https://ckswitch.site/ck-updates/releases/1.0.66/CK-V1.0.66-Setup-x64.exe\",\"size\":60303368,\"sha256\":\"5c01cd575c8281875a0db0362894c74d0410220cafb2690457323d350949de9d\"}",
-  "signature": "001b0a4e21d52e76ea2822ccab2ce68c7404642263df6ffab7a55ab203b18978d3c3160ecef1b33138aafcf0f5b34e570e433a16f9da4a88bceef27b94bc6f0d"
+  "payload": "{\"schema\":1,\"app\":\"ck-build-engine-v91\",\"channel\":\"v1\",\"target\":\"windows-x86_64\",\"version\":\"1.0.75\",\"notes\":\"CK LAB V1.0.75\\n\\n- 在线积木库按窗口宽度展示一至三列卡片，保留厂商、分类和安装入口。\\n- Arduino 源码库的普通关键词搜索复用本地索引，连续搜索无需反复启动 Arduino CLI。索引变化时重新加载，高级查询仍交给 Arduino CLI。\\n\\n已有用户可在 CK 主页检查更新，无需重新安装板卡核心包。\",\"publishedAt\":\"2026-12-01T05:34:17.330Z\",\"url\":\"https://ckswitch.site/ck-updates/releases/1.0.75/CK-V1.0.75-Setup-x64.exe\",\"size\":59768623,\"sha256\":\"f58238958516d31546213d636e1f190a12253681341c661bc7a32c2e07f5a86b\"}",
+  "signature": "9648672639ee9e1736b4e36b62ea36cf23108f0ced2607c08805df07f7af53b679d4bc0e5e37db6b35db6d3b0f2abf04563cc60e8c5a169cea03ac166ad59c0d"
 }
