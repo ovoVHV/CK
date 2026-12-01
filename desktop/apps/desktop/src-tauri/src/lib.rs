@@ -22588,6 +22588,9 @@ async fn search_arduino_libraries(app: AppHandle, query: String) -> Result<Strin
     let install_state = app.state::<InstallState>().inner().clone();
 
     tokio::task::spawn_blocking(move || {
+        if let Some(result) = arduino_library_catalog::search(&yaml_path, &q, ARDUINO_LIB_SEARCH_RESULT_LIMIT) {
+            return Ok(result);
+        }
         let mut cmd = std::process::Command::new(&cmd_path);
         cmd.arg("--config-file")
             .arg(&yaml_path)
@@ -22751,6 +22754,7 @@ async fn update_arduino_library_index(app: AppHandle) -> Result<String, String> 
         if !output.status.success() {
             return Err(cli_output_error(&output));
         }
+        arduino_library_catalog::invalidate();
         Ok("ok".to_string())
     })
     .await
@@ -23861,6 +23865,7 @@ mod options {
 }
 
 mod arduino_zip_quality;
+mod arduino_library_catalog;
 mod block_package_migration_tx;
 mod board_ops;
 mod resource_contract;

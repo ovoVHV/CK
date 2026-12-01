@@ -342,6 +342,8 @@ function LibraryBrandThumbnail({ lib }: { lib: LibraryCatalogIdentityInput }) {
                 <img
                     src={src}
                     alt={lib.name || ''}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
                     className="max-h-full max-w-full object-contain"
                     onError={() => setFailedSrc(src)}
@@ -1884,9 +1886,9 @@ export const LibraryManagerModal = ({
                                 />
                             )}
 
-                            <div className="space-y-2">
+                            <div data-ck-role="cloud-library-grid" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15.5rem),1fr))] items-stretch gap-2.5">
                                 {visibleCloud.length === 0 && (
-                                    <div className="text-sm text-slate-500 border border-slate-200 dark:border-slate-700 rounded-lg p-3">
+                                    <div className="col-span-full text-sm text-slate-500 border border-slate-200 dark:border-slate-700 rounded-lg p-3">
                                         {boardCompatibleCloud.length > 0 && (activeCloudCategory !== 'all' || activeCloudSubcategory !== 'all')
                                             ? t('manager.catalog.emptyCategory')
                                             : t('manager.noInstallable')}
@@ -1902,10 +1904,20 @@ export const LibraryManagerModal = ({
                                     const selected = selectedCloudLibs.some((item) => item.url === lib.url);
                                     const summary = n(lib.sentence || (lib.description !== 'Library from source' ? lib.description : ''));
                                     return (
-                                        <div key={`${lib.id || lib.name}:${lib.version}:${lib.url}`} className="border border-slate-200 dark:border-slate-700 rounded-lg p-3 flex items-center justify-between gap-3">
+                                        <article key={`${lib.id || lib.name}:${lib.version}:${lib.url}`}
+                                            className={`flex min-w-0 flex-col gap-2 rounded-lg border p-3 ${selected ? 'border-brand-500 bg-brand-50/40 dark:bg-brand-950/25' : 'border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900'}`}>
+                                            <div className="flex min-w-0 items-start gap-2">
+                                                {libraryHasBrandVisual(lib) ? <LibraryBrandThumbnail lib={lib} /> : (
+                                                    <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-md bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-300"><Box size={21} /></span>
+                                                )}
+                                                <div className="min-w-0 flex-1">
+                                                    <div title={lib.name} className="break-words text-sm font-semibold leading-snug">{lib.name}</div>
+                                                    <div title={lib.author} className="mt-0.5 truncate text-xs text-slate-500 dark:text-slate-400">v{lib.version}{lib.author ? ` · ${lib.author}` : ''}</div>
+                                                </div>
                                             <input
                                                 type="checkbox"
-                                                className="form-checkbox h-4 w-4 text-blue-600 rounded flex-none"
+                                                aria-label={lib.name}
+                                                className="form-checkbox mt-0.5 h-4 w-4 flex-none rounded accent-brand-600"
                                                 checked={selected}
                                                 onChange={(event) => {
                                                     if (event.target.checked) {
@@ -1917,24 +1929,20 @@ export const LibraryManagerModal = ({
                                                 disabled={installed || installing || cloudBusy || !n(lib.url)}
                                                 title={cloudBusy ? libraryBusyReason : undefined}
                                             />
-                                            <LibraryBrandThumbnail lib={lib} />
-                                            <div className="min-w-0 flex-1">
-                                                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                                                    <div className="font-semibold truncate">{lib.name}</div>
+                                            </div>
+                                            {summary && <p title={summary} className="line-clamp-2 break-words text-xs leading-relaxed text-slate-600 dark:text-slate-300">{summary}</p>}
+                                            <div className="mt-auto flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-slate-800">
+                                                <div className="flex min-w-0 flex-wrap items-center gap-1 [&>span]:max-w-full [&>span]:whitespace-normal [&>span]:break-all">
                                                     <LibraryVendorBadge lib={lib} />
                                                     <LibrarySubcategoryBadge lib={lib} language={language} />
                                                 </div>
-                                                <div className="text-xs text-slate-500 truncate">v{lib.version}{lib.author ? ` · ${lib.author}` : ''}</div>
-                                                {summary && libraryHasBrandVisual(lib) ? (
-                                                    <div className="text-[11px] text-slate-400 truncate mt-0.5">{summary}</div>
-                                                ) : null}
-                                            </div>
                                             <button
                                                 onClick={() => void cloudInstall(lib)}
                                                 disabled={cloudBusy || installing || installed || !n(lib.url)}
                                                 title={cloudBusy && !installing ? libraryBusyReason : installed ? t('manager.alreadyInstalled') : undefined}
-                                                className="max-w-[210px] truncate px-2 py-1 text-xs rounded bg-brand-500 text-white disabled:opacity-50 flex-none"
+                                                className={`ml-auto inline-flex min-h-7 max-w-full items-center gap-1 rounded px-2 py-1 text-xs font-medium ${installed ? 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300' : 'bg-brand-600 text-white hover:bg-brand-700 disabled:opacity-60'}`}
                                             >
+                                                {installed ? <CheckCircle2 aria-hidden="true" size={13} /> : installing ? <Loader2 aria-hidden="true" size={13} className="animate-spin" /> : <DownloadCloud aria-hidden="true" size={13} />}
                                                 {installing
                                                     ? `${t('manager.installing')} ${activeLibraryOperation?.current || 1}/${activeLibraryOperation?.total || 1}`
                                                     : installed
@@ -1943,7 +1951,8 @@ export const LibraryManagerModal = ({
                                                             ? libraryBusyReason || t('manager.operation.busy')
                                                             : needsReinstall ? t('manager.cloud.reinstall') : t('manager.install')}
                                             </button>
-                                        </div>
+                                            </div>
+                                        </article>
                                     );
                                 })}
                             </div>

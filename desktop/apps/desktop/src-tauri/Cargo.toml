@@ -30,6 +30,8 @@ tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = "0.9"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 log = { version = "0.4", features = ["std"] }
 chrono = { version = "0.4", features = ["serde"] }
 ck_core = { path = "../../../crates/ck_core" }
