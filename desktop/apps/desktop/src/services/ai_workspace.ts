@@ -5,6 +5,7 @@ import { aiCapabilitySummary } from './ai_library_context';
 export type BlockState = Blockly.serialization.blocks.State;
 export type WorkspaceState = ReturnType<typeof Blockly.serialization.workspaces.save>;
 export type AiEdit =
+    | { action: 'rename_variable'; blockId: string; field: string; value: string }
     | { action: 'set_field'; blockId: string; field: string; value: string | number | boolean }
     | { action: 'add_top'; block: BlockState }
     | { action: 'append'; blockId: string; input?: string; block: BlockState }
@@ -16,6 +17,7 @@ export interface AiProposal {
     variables?: Array<{ name: string; type?: string }>;
 }
 export interface AiPreview {
+    pendingReason?: string;
     verifiedInputs?: {source:string; members:string};
     proposal: AiProposal;
     before: string;
@@ -132,6 +134,10 @@ export function parseAiProposal(value: unknown): AiProposal {
     for (const edit of value.edits) {
         assert(plain(edit), '修改操作格式错误');
         switch (edit.action) {
+            case 'rename_variable':
+                safeKeys(edit, ['action', 'blockId', 'field', 'value']);
+                assert(typeof edit.field === 'string' && typeof edit.value === 'string' && /^[A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5]{0,47}$/.test(edit.value), '请提供有效的工程变量名（支持中文，最多48字符）');
+                break;
             case 'set_field':
                 safeKeys(edit, ['action', 'blockId', 'field', 'value']);
                 assert(typeof edit.field === 'string' && ['string', 'number', 'boolean'].includes(typeof edit.value), '字段值格式错误');
@@ -222,6 +228,28 @@ function descriptions(workspace: Blockly.Workspace) {
     }]));
 }
 
+const namedVariableField: Record<string, string> = { var_declare_custom: 'NAME', variables_declare: 'VAR', var_ref_custom: 'NAME' };
+function renameProjectVariable(ws: Blockly.Workspace, block: Blockly.Block, fieldName: string, name: string) {
+    const field = block.getField(fieldName), map = ws.getVariableMap();
+    const native = field instanceof Blockly.FieldVariable;
+    assert(field && (native || namedVariableField[block.type] === fieldName), '目标不是工程变量字段');
+    const old = native ? field.getVariable()?.getName() : String(field.getValue());
+    assert(old && old !== name, '变量名未改变或不存在');
+    const model = native ? field.getVariable() : map.getVariable(old, '');
+    const sharedNames = !model?.getType();
+    const aliases = sharedNames ? ws.getAllBlocks(false).flatMap(b => {
+        const f = b.getField(namedVariableField[b.type] || '');
+        return f && !(f instanceof Blockly.FieldVariable) ? [f] : [];
+    }) : [];
+    const collision = map.getVariable(name, model?.getType() || '');
+    assert((!collision || collision.getId() === model?.getId()) && !aliases.some(f => f.getValue() === name), '目标变量名已存在，不能合并两个变量');
+    if (model) map.renameVariable(model, name); else map.createVariable(name, '');
+    for (const f of aliases.filter(f => f.getValue() === old)) {
+        f.setValue(name);
+        assert(f.getValue() === name, '变量引用未能同步改名');
+    }
+}
+
 export function previewAiProposal(workspace: Blockly.Workspace, proposal: AiProposal, catalog: BlockSearchEntry[]): AiPreview {
     const before = snapshot(workspace);
     const original = descriptions(workspace);
@@ -238,6 +266,10 @@ export function previewAiProposal(workspace: Blockly.Workspace, proposal: AiProp
             for (const edit of proposal.edits) {
                 const target = 'blockId' in edit ? draft.getBlockById(edit.blockId) : null;
                 if ('blockId' in edit) assert(target, `目标积木已不存在：${edit.blockId}`);
+                if (edit.action === 'rename_variable') {
+                    renameProjectVariable(draft, target!, edit.field, edit.value);
+                    continue;
+                }
                 if (edit.action === 'set_field') {
                     const field = target!.getField(edit.field);
                     assert(field && field.EDITABLE && !(field instanceof Blockly.FieldVariable), '字段不存在、不可编辑或需要变量结构');
@@ -285,7 +317,7 @@ export function previewAiProposal(workspace: Blockly.Workspace, proposal: AiProp
             for (const [id, row] of original) {
                 const updated = next.get(id);
                 if (!updated) changes.push({ kind: 'removed', id, before: row.label });
-                else if (updated.shape !== row.shape) changes.push({ kind: 'changed', id, before: row.label, after: updated.label });
+                else if (updated.shape !== row.shape || (updated.label !== row.label && proposal.edits.some(e => e.action === 'rename_variable'))) changes.push({ kind: 'changed', id, before: row.label, after: updated.label });
             }
             for (const [id, row] of next) if (!original.has(id)) changes.push({ kind: 'added', id, after: row.label });
             assert(changes.length > 0, '这个方案没有改变任何积木');

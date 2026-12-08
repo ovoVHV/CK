@@ -44,6 +44,23 @@ test('local edit preview does not mutate original, preserves unrelated block IDs
     } finally { workspace.dispose(); }
 });
 
+test('rename_variable keeps native Blockly IDs and all references, refuses name merges, and can be undone',async()=>{
+    const ws=new Blockly.Workspace();
+    try{
+        const map=ws.getVariableMap(), a=map.createVariable('buttonState',''), b=map.createVariable('风扇状态','');
+        for(const [id,type] of [['read','variables_get'],['write','variables_set']]){
+            ws.newBlock(type,id).setFieldValue(a.getId(),'VAR');
+        }
+        await settle();ws.clearUndo();
+        const rename=value=>plan([{action:'rename_variable',blockId:'read',field:'VAR',value}]);
+        assert.throws(()=>previewAiProposal(ws,rename(b.getName()),[]),/已存在/);
+        const p=previewAiProposal(ws,rename('按键状态'),[]);assert.equal(p.changed,2);
+        applyAiPreview(ws,p);await settle();
+        for(const id of ['read','write']){const f=ws.getBlockById(id).getField('VAR');assert.equal(f.getValue(),a.getId());assert.equal(f.getVariable().getName(),'按键状态');}
+        ws.undo(false);assert.equal(ws.getVariableMap().getVariableById(a.getId()).getName(),'buttonState');
+    }finally{ws.dispose();}
+});
+
 test('one undo/redo restores the complete transaction and emits content notifications', async () => {
     const workspace = open(); const events = [];
     try {

@@ -13,6 +13,7 @@ export interface AiTaskCheckpoint {
     nodes: AiGraphNode[]; placements: Array<Record<string, unknown>>; checkedTypes: string[]; observed: string[];
     libraryDraft?: AiLibraryDraft; installedLibraries: Array<{ packageId: string; name: string; version: string; types: string[]; contentSha256: string }>;
     projectAttempts: number; libraryAttempts: number;
+    pendingReason?: string;
     lastFailure?: { tool: string; result: Record<string, unknown>; note: string };
     repairScope?: AiRepairScope;
 }
@@ -23,6 +24,7 @@ export function validateAiCheckpoint(value: unknown): AiTaskCheckpoint {
         || typeof v.target !== 'string' || typeof v.libraries !== 'string' || JSON.stringify(v).length > 600000) throw Error('已保存任务格式无效，原记录保留');
     for (const key of ['plan','edits','variables','nodes','placements','checkedTypes','observed','installedLibraries'] as const) if (!Array.isArray(v[key])) throw Error('已保存任务缺少必要数据');
     const string = (s: unknown, max: number) => typeof s === 'string' && s.length > 0 && s.length <= max;
+    if (v.pendingReason !== undefined && !string(v.pendingReason, 600)) throw Error('已保存任务的待确认项无效');
     const uniqueStrings = (rows: unknown[], max: number) => rows.every(s => string(s, max)) && new Set(rows).size === rows.length;
     if (!Number.isSafeInteger(v.updatedAt) || v.updatedAt < 0 || v.plan.length > 6 || v.plan.some(s => !string(s,160))
         || v.nodes.length > 256 || v.placements.length > 40 || !uniqueStrings(v.checkedTypes,128) || !uniqueStrings(v.observed,256)

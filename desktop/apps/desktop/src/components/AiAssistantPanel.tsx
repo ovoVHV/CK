@@ -432,10 +432,10 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
             planIdentity.current = result.identity || requestIdentity;
             setStream(''); setPreview(result.preview); setExpanded(false);
             setMessages(old => [...old, { id: crypto.randomUUID(), role: 'assistant' as const, text: result.text }]);
-            if(result.preview && mayUpload && authority.current===permit && permit.ticket===ticket && permit.grants.upload){
+            if(result.preview && !result.preview.pendingReason && mayUpload && authority.current===permit && permit.ticket===ticket && permit.grants.upload){
                 uploadAfterApply.current={candidate:result.preview,check:checkGrant};
             }
-            if (result.preview && connection.autoApply) {
+            if (result.preview && !result.preview.pendingReason && connection.autoApply) {
                 await commitPreview(result.preview, result.identity || requestIdentity, requestSession, true, controller.signal);
                 committedProject = true;
                 await uploadAppliedRepair(result.preview);
@@ -677,6 +677,7 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
                 </section>}
                 {preview && <section className="ck-ai-proposal" aria-label={tr('待确认的积木修改', 'Pending block edits')}>
                     <div className="ck-ai-proposal-title"><Check size={16} /><strong>{tr('修改预览', 'Edit preview')}</strong><span>{tr('尚未应用', 'Not applied')}</span></div>
+                    {preview.pendingReason && <p>{tr('待确认：', 'Pending: ')}{preview.pendingReason}</p>}
                     <p>{tr('新增', 'Added')} <b>{preview.added}</b> · {tr('修改', 'Modified')} <b>{preview.changed}</b> · {tr('删除', 'Removed')} <b>{preview.removed}</b></p>
                     <button className="ck-ai-details" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{tr('查看具体变化', 'View detailed diff')}<ChevronDown size={14} /></button>
                     {expanded && <ul className="ck-ai-changes">{preview.changes.map(change => <li key={change.id}>

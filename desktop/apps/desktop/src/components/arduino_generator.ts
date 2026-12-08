@@ -586,6 +586,10 @@ const sanitizeIdentifier = (id: string): string => {
 const escapeRegExp = (s: string): string => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const sanitizeVariableName = (name: string): string => {
+    // Encode the reserved prefix as well: a typed ASCII name cannot alias an encoded name.
+    if (/[^\x00-\x7f]/.test(name) || name.startsWith('ckv_u_')) {
+        return 'ckv_u_' + Array.from(name, c => c.codePointAt(0)!.toString(16)).join('_');
+    }
     const sid = sanitizeIdentifier(name || 'variable');
     return sid === 'id' ? 'variable' : sid;
 };
@@ -629,27 +633,22 @@ const definitionLines = (): string[] => {
     return Object.keys(defs).map((k) => String(defs[k] ?? ''));
 };
 
-const hasDeclaredSymbol = (symbol: string): boolean => {
-    const sid = sanitizeVariableName(symbol);
+const hasDeclaredSymbol = (sid: string): boolean => {
     const re = new RegExp(`\\b${escapeRegExp(sid)}\\b`);
     return definitionLines().some((line) => re.test(line));
 };
 
-const hasDeclared1dArray = (name: string): boolean => {
-    const sid = sanitizeVariableName(name);
+const hasDeclared1dArray = (sid: string): boolean => {
     const re = new RegExp(`\\b${escapeRegExp(sid)}\\s*\\[`);
     return definitionLines().some((line) => re.test(line));
 };
 
-const hasDeclared2dArray = (name: string): boolean => {
-    const sid = sanitizeVariableName(name);
+const hasDeclared2dArray = (sid: string): boolean => {
     const re = new RegExp(`\\b${escapeRegExp(sid)}\\s*\\[[^\\]]+\\]\\s*\\[`);
     return definitionLines().some((line) => re.test(line));
 };
 
-const ensureArray1dRuntimeContext = (name: string, lenVar: string): void => {
-    const arrName = sanitizeVariableName(name);
-    const lenName = sanitizeVariableName(lenVar);
+const ensureArray1dRuntimeContext = (arrName: string, lenName: string): void => {
     if (!hasDeclared1dArray(arrName)) {
         arduinoGenerator.addDeclaration(`arr1d_${arrName}`, `int ${arrName}[16] = {0};`);
     }
@@ -658,9 +657,7 @@ const ensureArray1dRuntimeContext = (name: string, lenVar: string): void => {
     }
 };
 
-const ensureArray2dRuntimeContext = (name: string, rowsVar: string): void => {
-    const arrName = sanitizeVariableName(name);
-    const rowsName = sanitizeVariableName(rowsVar);
+const ensureArray2dRuntimeContext = (arrName: string, rowsName: string): void => {
     if (!hasDeclared2dArray(arrName)) {
         arduinoGenerator.addDeclaration(`arr2d_${arrName}`, `int ${arrName}[8][8] = {0};`);
     }
@@ -2247,7 +2244,7 @@ arduinoGenerator.forBlock['controls_repeat_ext'] = function (block) {
 
 arduinoGenerator.forBlock['controls_for'] = function (block) {
     // For loop: supports positive and negative step.
-    const variable0 = block.getField('VAR')?.getText() || 'i';
+    const variable0 = sanitizeVariableName(block.getField('VAR')?.getText() || 'i');
     const argument0 = arduinoGenerator.valueToCode(block, 'FROM', Order.ATOMIC) || '0';
     const argument1 = arduinoGenerator.valueToCode(block, 'TO', Order.ATOMIC) || '0';
     const argument2 = arduinoGenerator.valueToCode(block, 'BY', Order.ATOMIC) || '1';
@@ -2760,7 +2757,7 @@ arduinoGenerator.forBlock['math_bit_clear_custom'] = function (block) {
 
 arduinoGenerator.forBlock['math_change'] = function (block) {
     const argument0 = arduinoGenerator.valueToCode(block, 'DELTA', Order.ATOMIC) || '0';
-    const varName = block.getField('VAR')?.getText() || 'item';
+    const varName = sanitizeVariableName(block.getField('VAR')?.getText() || 'item');
 
     // Ensure globally defined
     // @ts-ignore
@@ -3390,7 +3387,7 @@ arduinoGenerator.forBlock['math_compound_assign_custom'] = function (block) {
 };
 
 arduinoGenerator.forBlock['variables_get'] = function (block) {
-    const varName = block.getField('VAR')?.getText() || 'item';
+    const varName = sanitizeVariableName(block.getField('VAR')?.getText() || 'item');
     // @ts-ignore
     if (!arduinoGenerator.definitions_[varName]) {
         // @ts-ignore
@@ -3401,7 +3398,7 @@ arduinoGenerator.forBlock['variables_get'] = function (block) {
 
 arduinoGenerator.forBlock['variables_set'] = function (block) {
     const argument0 = arduinoGenerator.valueToCode(block, 'VALUE', Order.ATOMIC) || '0';
-    const varName = block.getField('VAR')?.getText() || 'item';
+    const varName = sanitizeVariableName(block.getField('VAR')?.getText() || 'item');
 
     // @ts-ignore
     if (!arduinoGenerator.definitions_[varName]) {

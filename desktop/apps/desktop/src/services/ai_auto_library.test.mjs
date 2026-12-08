@@ -39,6 +39,42 @@ test('main chat installs a missing library, consumes refreshed schemas and retur
  try{const res=await api.runAiTask(t.input);assert(res.preview);assert.equal(res.identity,t.state.identity);assert.equal(res.installedLibraries.length,1);assert.deepEqual(t.state.validations.map(v=>v.scope),['library','project']);assert.equal(api.aiWorkspaceSnapshot(t.ws),before);assert.equal(t.state.installs.length,1);assert(t.state.discarded.includes(t.state.installs[0].token),'release committed draft');assert.equal(t.state.projectCompiles,1);}finally{t.close();}
 });
 
+test('asking for Chinese variable names cannot create a library, including after continue',async()=>{
+ for(const followup of [false,true]){
+  const t=fixture(),request='请用中文命名变量';
+  t.input.prompt=followup?'继续':request;
+  t.input.conversation=followup?[{role:'user',text:request},{role:'assistant',text:'尚未完成'}]:[];
+  t.state.queue=[req=>{
+   assert(!req.tools.some(tool=>['begin_library','begin_library_revision','stage_library'].includes(tool.function.name)));
+   return [call('search_blocks',{query:'变量'}),call('begin_library',{reason:'建立变量库'})];
+  },req=>{assert.match(t.tools(req).at(-1).error,/不提供/);return [call('read_workspace'),call('get_block_schema',{type:'auto_test_wait'}),call('propose_change',{summary:'加防抖时间',variables:[{name:'稳定按键'}],edits:[{action:'append',blockId:'root',input:'DO',block:{type:'auto_test_wait',fields:{MS:30}}}]})];}];
+  try{const res=await api.runAiTask(t.input);assert(res.preview);assert.equal(t.state.installs.length,0);assert.equal(t.state.projectCompiles,1);}finally{t.close();}
+ }
+});
+
+test('continue after an unknown driver can yield a compiled partial preview without claiming application',async()=>{
+ const t=fixture(),before=api.aiWorkspaceSnapshot(t.ws);
+ t.input.prompt='继续';t.input.autoApply=true;
+ t.input.conversation=[{role:'user',text:'帮我补全按钮防抖'},{role:'assistant',text:'没有接线资料'}];
+ t.state.queue=[[call('report_blocker',{reason:'风扇驱动接线未知'})],req=>{
+  assert.match(t.tools(req).at(-1).instruction,/独立/);
+  return [call('read_workspace'),call('get_block_schema',{type:'auto_test_wait'}),call('propose_change',{summary:'仅加入独立计时',pendingReason:'风扇驱动接线未确认，不启用输出',edits:[{action:'append',blockId:'root',input:'DO',block:{type:'auto_test_wait',fields:{MS:30}}}]})];
+ }];
+ try{const res=await api.runAiTask(t.input);assert.match(res.preview.pendingReason,/未确认/);assert.doesNotMatch(res.text,/正在自动应用/);assert.equal(t.state.projectCompiles,1);assert.equal(api.aiWorkspaceSnapshot(t.ws),before);}finally{t.close();}
+});
+
+test('a genuinely blocked continuation stops after one reconsideration',async()=>{
+ const t=fixture();t.input.prompt='继续';t.state.queue=[[call('report_blocker',{reason:'缺少专用协议'})],[call('report_blocker',{reason:'没有可独立实现的接口'})]];
+ try{const res=await api.runAiTask(t.input);assert.match(res.text,/没有可独立实现/);assert.equal(t.state.projectCompiles,0);assert.equal(t.state.installs.length,0);}finally{t.close();}
+});
+
+test('a bare continue after a recorded blocker still requires review when the model omits pendingReason',async()=>{
+ const t=fixture();t.input.prompt='继续';t.input.autoApply=true;
+ t.input.conversation=[{role:'assistant',text:'本次工程任务尚未完成：接线不清楚'}];
+ t.state.queue=[[call('read_workspace'),call('get_block_schema',{type:'auto_test_wait'}), call('propose_change',{summary:'暂设计时',edits:[{action:'append',blockId:'root',input:'DO',block:{type:'auto_test_wait',fields:{MS:30}}}]})]];
+ try{const res=await api.runAiTask(t.input);assert(res.preview.pendingReason);assert.match(res.text,/尚未应用/);}finally{t.close();}
+});
+
 test('library retries are separate from project attempts and duplicate submit cannot reinstall',async()=>{
  const t=fixture();const validate=t.host.library.validate;let n=0;
  t.host.library.validate=async d=>{const p=await validate(d);p.validation.ok=++n===3;return p;};

@@ -110,7 +110,7 @@ const getWorkspaceVariableNames = (workspace: any): string[] => {
         const vm = workspace.getVariableMap?.();
         const vars = vm?.getAllVariables?.() || [];
         for (const item of vars) {
-            const name = sanitizeVariableDisplayName(item?.name, '');
+            const name = sanitizeVariableDisplayName(item?.getName?.() ?? item?.name, '');
             if (name) names.add(name);
         }
     } catch {
@@ -125,10 +125,16 @@ const resolveFieldWorkspace = (field: any): any => {
     return ws?.targetWorkspace || ws;
 };
 
+class WorkspaceNameDropdown extends Blockly.FieldDropdown {
+    override getOptions(_useCache?: boolean) {
+        // The variable map can change while the dropdown is closed, including during deserialization.
+        return super.getOptions(false);
+    }
+}
 const createVariableField = (defaultName: string) => {
     const fallback = sanitizeVariableDisplayName(defaultName, 'variable');
     const fixedSeeds = ['variable', 'buffer', 'item', 'index', 'value'];
-    const field = new Blockly.FieldDropdown(function (this: any): [string, string][] {
+    const field = new WorkspaceNameDropdown(function (this: any): [string, string][] {
         const ws = resolveFieldWorkspace(this);
         const names = getWorkspaceVariableNames(ws);
         for (const seed of fixedSeeds) {
