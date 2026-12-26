@@ -35,6 +35,11 @@ export class NativeScheduler {
   const decisions=[],steps=[],timings=[],batchTimings=[],runs=[],pending=[];let invocations=0;
   const historyKey=key=>sha(JSON.stringify([identity.context,identity.assets,identity.namespace,key]));
   const retentionKey=key=>sha(JSON.stringify([identity.context,identity.fixedAssets,identity.namespace,key]));
+  // Only the native Core archive and its exact members have a second
+  // retention scope. Never apply it to history, sketch, libraries or link.
+  const archive=plan.rules.find(r=>r.name==='core-archive'&&r.kind==='archive');
+  const coreOutputs=new Set(archive?.inputs??[]);
+  const coreScope=r=>identity.coreKey&&(r===archive||(r.kind==='compile'&&coreOutputs.has(r.output)))?identity.coreKey:null;
   // A stage is a topological batch. Completed outputs are fixed file inputs of
   // the next batch. Only content-qualified tasks may be omitted from Ninja.
   for(const kinds of stages){const remaining=plan.rules.filter(r=>kinds.includes(r.kind));
@@ -45,7 +50,10 @@ export class NativeScheduler {
      // proofs remain individual; the request still rechecks all assets after
      // execution before committing any new authority.
      if(acceptsDiscoveryCompile(produced.get(r.output),r,c.features?.batchInputProof===false?undefined:get)){decisions.push({task:r.kind,output:r.output,decision:produced.get(r.output).producer==='sketch-pipeline'?'UsePipelinedObject':'UseDiscoveryObject',reason:'same-request-compiler-result-with-final-inputs',actualWrites:0});continue;}
-     const key=commandKey(r),prior=this.#retained.get(r.output),current=get(r.output),matches=x=>x&&x.inputs.every(p=>get(p.file)?.sha256===p.sha256),validPrior=prior&&prior.retentionKey===retentionKey(key)&&prior.key===key&&matches(prior),metadataOk=x=>!r.depfile||get(r.depfile)?.sha256===x.dependencyMetadata?.sha256;
+     const key=commandKey(r),prior=this.#retained.get(r.output),current=get(r.output),matches=x=>x&&x.inputs.every(p=>get(p.file)?.sha256===p.sha256);
+     const scopeMatch=prior&&(prior.retentionKey===retentionKey(key)||
+       (identity.coreTransition&&prior.coreKey&&prior.coreKey===coreScope(r)));
+     const validPrior=scopeMatch&&prior.key===key&&matches(prior),metadataOk=x=>!r.depfile||get(r.depfile)?.sha256===x.dependencyMetadata?.sha256;
      let reason=!current?'output-missing':!prior?'no-session-authority':!validPrior?'input-or-command-changed':prior.proof.sha256!==current.sha256?'output-content-changed':!metadataOk(prior)?'dependency-metadata-changed':null;
      if(!reason){decisions.push({task:r.kind,output:r.output,decision:'Reuse',reason:'session-observed-content',actualWrites:0});}
      else {let old=null;if(restore)for(const x of this.#history.get(historyKey(key))??[]){if(matches(x)&&(old=verifiedHistory(x)))break;}
@@ -74,7 +82,7 @@ export class NativeScheduler {
   function snapshot(f){if(!snapshots.has(f)){const bytes=countedBytes(f);snapshots.set(f,{bytes:keepBytes.has(f)?bytes:undefined,proof:{file:f,bytes:bytes.length,sha256:sha(bytes)}});}return snapshots.get(f);}
   for(const r of plan.rules){const inputs=dependencies(r).map(f=>{const x=optimize?snapshot(f).proof:get(f);if(!x)throw Error('Missing input '+f);return x;}),p=optimize?snapshot(r.output).proof:countedProof(r.output),dep=r.depfile?(optimize?snapshot(r.depfile).proof:countedProof(r.depfile)):null,bytes=optimize?snapshot(r.output).bytes:countedBytes(r.output),depBytes=r.depfile?(optimize?snapshot(r.depfile).bytes:countedBytes(r.depfile)):null;
    const key=commandKey(r),history=historyKey(key);
-   pending.push({output:r.output,kind:r.kind,key,historyKey:history,retentionKey:retentionKey(key),proof:p,inputs,dependencyMetadata:dep,bytes,depBytes,version:sha(JSON.stringify([history,inputs,dep,p.sha256]))});}
+   pending.push({output:r.output,kind:r.kind,key,historyKey:history,retentionKey:retentionKey(key),coreKey:coreScope(r),proof:p,inputs,dependencyMetadata:dep,bytes,depBytes,version:sha(JSON.stringify([history,inputs,dep,p.sha256]))});}
   let committed=false;return {decisions,steps,timings,batchTimings,runs,invocations,observation,bytesFor:file=>pending.find(x=>x.output===file)?.bytes,observationMs:performance.now()-t,records:pending.map(({bytes,depBytes,...x})=>x),commit:()=>{if(committed)throw Error('Duplicate commit');for(const x of pending){const {bytes,depBytes,...proofOnly}=x;this.#retained.set(x.output,proofOnly);if(restore){const rows=this.#history.get(x.historyKey)??[];if(!rows.some(r=>r.version===x.version)){const stored=packHistory(x);rows.push(stored);this.#historyOrder.push(stored);this.#historyBytes+=stored.bytes.length+(depBytes?.length??0);}this.#history.set(x.historyKey,rows);}}
    // Cache capacity affects performance only. Eviction removes authority and
    // causes normal execution on a miss; it never substitutes weaker identity.

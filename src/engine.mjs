@@ -24,6 +24,26 @@ const norm=s=>s.replace(/^\uFEFF/,'').replaceAll('\r\n','\n');
 export function roots(c){const metadata=fs.readdirSync(c.sysroot).filter(n=>/^package.*\.json$/.test(n)||n==='inventory.yaml').sort().map(n=>path.join(c.sysroot,n));return [...new Set([...c.assetRoots,...targetAssetRoots(c.sysroot,c.fqbn),...metadata,...(c.collections??[]),...(c.explicitLibraries??[])])];}
 const envKeys=['SOURCE_DATE_EPOCH','TZ','PATH','ComSpec','CPATH','C_INCLUDE_PATH','CPLUS_INCLUDE_PATH','GCC_EXEC_PREFIX','LIBRARY_PATH','COMPILER_PATH','GCC_COMPARE_DEBUG'];
 const context=c=>JSON.stringify([ENGINE_VERSION,CACHE_SCHEMA,c.features,c.workspace,c.sketchDir,c.fqbn,c.buildSignature,c.buildProperties,c.collections,c.explicitLibraries,c.userLibraries,Object.fromEntries(envKeys.map(k=>[k,process.env[k]??null])),c.pchDiagnostics??false]);
+// The host signature includes the explicit library list. Core commands use
+// only Core/variant search paths. Both validators walk roots in order, with
+// explicit libraries appended last. Keep the complete base tree (even when
+// a supplied library overlaps a platform root), never subtract path prefixes.
+function coreProof(c,before,baseRoots,names){
+ if(!baseRoots.length||!Array.isArray(before.rows)||!Array.isArray(before.roots))return null;
+ const base=baseRoots.map(p=>path.resolve(p));
+ if(!base.every((p,i)=>p===before.roots[i]))return null;
+ let end=before.rows.length;
+ // Walk backwards so that a nested root also present in an earlier tree
+ // cannot truncate the platform manifest. Unknown layouts fail closed.
+ for(let i=before.roots.length-1;i>=base.length;i--){
+  while(end>0&&before.rows[end-1][0]!==before.roots[i])end--;
+  end--;
+  if(end<=0||before.rows[end][1]!=='directory')return null;
+ }
+ const scope=context({...c,buildSignature:null,explicitLibraries:[]});
+ const digest=end===before.rows.length?before.sha256:sha(JSON.stringify([base,before.rows.slice(0,end)]));
+ return sha(JSON.stringify([scope,c.sysroot,c.sourceDateEpoch,names,digest]));
+}
 const statProof=f=>{const b=fs.readFileSync(f);return {file:f,bytes:b.length,sha256:sha(b)};};
 const existingProof=f=>{try{return statProof(f);}catch{return null;}};
 function ruleInputs(rule){const all=[...rule.inputs,...responses(rule.argv.slice(1),rule.directory).files];if(rule.depfile&&fs.existsSync(rule.depfile))all.push(...readNativeDependencies(rule.depfile,rule.directory,rule.output).map(f=>path.resolve(rule.directory,f)));return [...new Set(all)].map(statProof);}
@@ -45,7 +65,8 @@ export class BuildSession {
  let state=this.#state,p,d,front,plan,template,bootResult=null,fullFrontend=false,frontendReady=false,provisionalIncludes=null;
  const sameContext=state?.context===context(c),members=sketchSnapshot(c.sketchDir),names=JSON.stringify(members.names);
  const sameMembers=state?.memberIdentity===members.identity&&!members.other.length;
- const inputs=roots(c);
+ const baseRoots=roots({...c,explicitLibraries:[]});
+ const inputs=[...new Set([...baseRoots,...(c.explicitLibraries??[])])];
  let bundle=null;
  const bundledRepeat=c.fqbn.startsWith('arduino:avr:')?c.features.avrRepeatValidation!==false:
     c.fqbn.startsWith('esp32:esp32:')&&c.features.esp32RepeatValidation!==false;
@@ -64,15 +85,24 @@ export class BuildSession {
   template=captureTemplate(source,g.code,g.preprocessedText);receipt.phases.prototypeMs=performance.now()-ft;frontendReady=true;
  };
  const sameAssets=state?.assetSha256===before.sha256;
+ const coreKey=sameContext&&sameAssets&&state.memberNames===names?state.coreKey:coreProof(c,before,baseRoots,names);
+ const libraries=JSON.stringify(c.explicitLibraries??[]);
+ const libraryChange=!!state&&state.libraries!==libraries;
+ const canDeferCore=(c.deferCoreOnRediscovery??c.features?.deferCoreOnRediscovery)!==false
+   &&!!state&&sameMembers&&!state.official&&mode!=='official';
+ const coreTransition=!!(libraryChange&&canDeferCore&&coreKey&&coreKey===state.coreKey);
+ if(libraryChange)receipt.libraryChange={previous:JSON.parse(state.libraries).length,current:c.explicitLibraries?.length??0};
  let directives,sourceContractError;try{directives=sourceContract(source);}catch(e){sourceContractError=String(e.message);}
  receipt.sourceEligibility={eligible:!!directives,reason:sourceContractError??'supported-sketch-directives-and-syntax'};
  const unchanged=()=>{const now=sketchSnapshot(c.sketchDir);return now.identity===members.identity&&JSON.stringify(now.other)===JSON.stringify(members.other)&&norm(fs.readFileSync(sourceFile,'utf8'))===source;};
  receipt.projectFiles=members.files.map(({name,digest})=>({name,sha256:digest}));
  const keepGraphs=mode!=='official'&&objectRestore&&linkHistory&&frontendReplay&&c.features.sessionHistory&&c.historyBytes!==0;
- if(!keepGraphs||!sameContext||!sameAssets||!sameMembers||state?.official)this.#graphs.clear();
+ if(!keepGraphs||!sameMembers||state?.official||(!coreTransition&&(!sameContext||!sameAssets)))this.#graphs.clear();
  const graphKey=keepGraphs&&directives&&!members.other.length?sha(JSON.stringify([context(c),before.sha256,members.identity,names,source])):null;
  const activeGraph=mode!=='official'&&sameContext&&sameAssets&&directives&&directives===state.directives&&sameMembers&&!state.official;
- const historic=!activeGraph&&graphKey&&sameContext&&sameAssets&&sameMembers&&!state.official?this.#graphs.get(graphKey):null;
+ // A historical graph still requires the *full* current context, asset
+ // manifest, project members and source to match its original graphKey.
+ const historic=!activeGraph&&graphKey?this.#graphs.get(graphKey):null;
  const graphAllowed=activeGraph||!!historic;
  receipt.graphReuse={hit:!!graphAllowed,reason:historic?'live-session-exact-graph-history':activeGraph?'live-session-input-proof':!state?'no-live-authority':!sameContext?'build-context-changed':!sameAssets?'asset-or-namespace-changed':!directives?'source-contract-not-supported':'source-discovery-contract-changed'};
  try{
@@ -98,7 +128,7 @@ export class BuildSession {
    const q=requestScope(c);let useOfficial=mode==='official'||!c.features.independentDiscovery||!q.qualified||!directives;
    if(useOfficial)receipt.officialReason=mode==='official'?'explicit-official-request':!c.features.independentDiscovery?'independent-discovery-disabled':!q.qualified?q.reason:sourceContractError;
    if(useOfficial){activity('官方前端：正在解析板卡、库及 Sketch');clearBuild(c);const t=performance.now(),r=await asyncRun([...baseArgs(c),'--only-compilation-database','--verbose','--json','--clean',c.sketchDir],c.sysroot);receipt.phases.officialFrontendMs=performance.now()-t;write(path.join(c.evidence,label+'.official.json'),r);if(r.code)throw Error(r.stderr+r.stdout.slice(-2000));front=JSON.parse(r.stdout);p=properties(front);d={selected:officialLibraries(front),probes:[],decisions:[]};fullFrontend=true;receipt.discoveryMode='official';state=null;}
-   else {activity('板卡配置：正在解析实际参数和库候选');if(!state||!sameContext||state.memberNames!==names||state.official)clearBuild(c);const t=performance.now();const esp32=c.fqbn.startsWith('esp32:esp32:');
+   else {activity('板卡配置：正在解析实际参数和库候选');if(!state||(!sameContext&&!coreTransition)||state.memberNames!==names||state.official)clearBuild(c);const t=performance.now();const esp32=c.fqbn.startsWith('esp32:esp32:');
     const expanded=(esp32?c.features.esp32Properties!==false&&!c.esp32PropertiesReference:c.features.avrProperties!==false&&!c.avrPropertiesReference)?(esp32?esp32Properties(c):avrProperties(c)):{hit:false,reason:'reference-or-feature-disabled'};
     if(expanded.hit)p=expanded.properties;else{const r=run([...baseArgs(c),'--show-properties=expanded','--json',c.sketchDir],{cwd:c.sysroot});const info=JSON.parse(r.stdout);if(info.compiler_out||info.builder_result.used_libraries?.length)throw Error('Property bootstrap performed discovery');p=properties(info);}
     receipt.propertyExpansion={native:expanded.hit,reason:expanded.reason,coreVersion:path.basename(p['runtime.platform.path'])};receipt.phases.propertiesMs=performance.now()-t;
@@ -106,7 +136,7 @@ export class BuildSession {
     if(bootResult)receipt.bootloaderPreparation={reused:bootResult.reused,sha256:bootResult.sha256};
     const indexAt=performance.now(),index=buildIndex([{dir:path.join(p['runtime.platform.path'],'libraries'),location:'platform'},{dir:c.userLibraries,location:'user'},...(c.collections??[]).map(dir=>({dir,location:'user'})),...(c.explicitLibraries??[]).map(dir=>({dir,location:'unmanaged',single:true}))]);if(index.diagnostics.length)throw new NeedsOfficial('Index diagnostics');receipt.phases.indexMs=performance.now()-indexAt;
     const rediscover=state&&sameAssets&&sameContext&&state.memberNames===names&&!sameMembers;
-    const deferCore=!!((c.deferCoreOnRediscovery??c.features?.deferCoreOnRediscovery)!==false&&state&&!state.official&&sameContext&&sameAssets&&sameMembers&&state.memberNames===names);
+    const deferCore=coreTransition||(canDeferCore&&sameContext&&sameAssets&&state.memberNames===names);
     receipt.deferredCoreAdmission=deferCore;
     activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{deferCore,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
      provisionalIncludes=discovered.includes.join('\0');compilationDatabase(c,p,discovered);front=frontendObject(p,discovered.selected);buildPlan();coldFrontend(discovered);
@@ -139,7 +169,12 @@ export class BuildSession {
   if(graphAllowed&&state.auxiliary)for(const x of state.auxiliary)writeChanged(x.file,x.bytes);
   const fixedAssets=sha(JSON.stringify(before.rows.filter(r=>!r[0].toLowerCase().startsWith(path.resolve(c.userLibraries).toLowerCase()+path.sep))));
   activity('任务调度：验证依赖、对象和历史产物');
-  const execAt=performance.now(),scheduled=await this.#scheduler.execute(c,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names]))},{restore:objectRestore&&linkHistory,optimize:c.receiptOptimize===true,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
+  const execAt=performance.now(),scheduled=await this.#scheduler.execute(c,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,optimize:c.receiptOptimize===true,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
+  if(receipt.libraryChange){
+   const outputs=new Set(plan.rules.find(r=>r.name==='core-archive')?.inputs??[]);
+   receipt.libraryChange.coreObjects=outputs.size;
+   receipt.libraryChange.coreRetained=scheduled.decisions.filter(d=>outputs.has(d.output)&&d.decision==='Reuse').length;
+  }
   if(d.compiledObjects)d.compiledObjects=null;
   receipt.phases.executeMs=performance.now()-execAt;receipt.phases.ruleObservationMs=scheduled.observationMs;receipt.observation=scheduled.observation;
   receipt.steps=scheduled.steps;receipt.stageTimings=scheduled.timings;receipt.batchTimings=scheduled.batchTimings;receipt.taskDecisions=[{task:'discovery',decision:graphAllowed?'Reuse':'Rebuild',reason:receipt.graphReuse.reason},{task:'frontend',decision:receipt.frontend.replayed?'Replay':'Rebuild',reason:receipt.frontend.reason},...scheduled.decisions];
@@ -171,7 +206,7 @@ export class BuildSession {
   if(bootResult&&receipt.artifacts.find(a=>a.name==='sketch.ino.bootloader.bin')?.sha256!==bootResult.sha256)throw Error('Bootloader differs from the verified conversion');
   activity('固件验证：输入及产物验证完成，准备宿主交付');
   scheduled.commit();
-  this.#state={context:context(c),assetSha256:before.sha256,namespace:before.namespaceSha256,fixedAssets,source,directives,p,d,front,plan:qualifiedPlan,template,rules:ruleProof,auxiliary,bootResult};
+  this.#state={context:context(c),coreKey,libraries,assetSha256:before.sha256,namespace:before.namespaceSha256,fixedAssets,source,directives,p,d,front,plan:qualifiedPlan,template,rules:ruleProof,auxiliary,bootResult};
   receipt.success=true;receipt.wallMs=performance.now()-at;receipt.officialFrontendInvoked=fullFrontend;receipt.frontendMode=receipt.frontend.replayed?'session-prototype-replay':fullFrontend?'official':'compiler-and-ctags';receipt.compilerInvoked=receipt.steps.some(x=>x.kind==='COMPILE');receipt.ninjaInvocations=scheduled.invocations;receipt.sourceSha256=sha(source);receipt.fqbn=c.fqbn;
   const unusedSpeculative=!graphAllowed&&!fullFrontend?(d.speculativeCompiles??[]).filter(p=>!p.consumed&&Number.isInteger(p.pid)):[];
   const discoveryCompiles=!graphAllowed&&!fullFrontend?d.probes.filter(p=>p.kind==='compile').length+unusedSpeculative.length:0;

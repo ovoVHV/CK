@@ -5,6 +5,10 @@ export function formatBuildDiagnostics(r) {
  const count=k=>Number.isFinite(r.counts?.[k])?String(r.counts[k]):'未统计';
  const seconds=k=>Number.isFinite(r.phases?.[k])?(r.phases[k]/1000).toFixed(3)+'s':'未执行/未统计';
  const lines=[`[V9] 发现图：${r.graphReuse?.hit?'复用':'重新发现'}；原因：${r.graphReuse?.reason??'未记录'}`];
+ if(r.libraryChange){
+  const x=r.libraryChange;
+  lines.push('[V9] 扩展库路径或顺序变化（'+x.previous+' → '+x.current+' 个）；板卡核心对象沿用 '+x.coreRetained+'/'+x.coreObjects+'。');
+ }
  if(r.executionJobs)lines.push(`[V9] 实际并行任务上限：${r.executionJobs}`);
  if(r.propertyExpansion)lines.push(`[V9] 板卡参数：${r.propertyExpansion.native?'CK 直接展开':'官方 CLI 展开'}；Core=${r.propertyExpansion.coreVersion??'未记录'}；原因：${r.propertyExpansion.reason}`);
  if(r.batchTimings?.some(t=>t.executor==='direct'))lines.push('[V9] 原生任务由会话调度器直接执行；取消仍终止所属进程树。');
