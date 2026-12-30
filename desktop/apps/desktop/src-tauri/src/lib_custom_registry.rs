@@ -5754,6 +5754,30 @@ pub async fn get_all_libraries(
                             }
                         }
 
+                        // Installation and validation use native I/O, but the toolbox reads
+                        // the runtime through plugin-fs. CKData can be on another drive,
+                        // outside the static HOME/DOCUMENT scopes. Grant only the package
+                        // selected by the board and quality checks, including hot imports.
+                        if declarative_quality_trusted && !legacy_javascript_present {
+                            use tauri_plugin_fs::FsExt;
+                            let scope = app.fs_scope();
+                            if !scope.is_allowed(&path) {
+                                let grant = super::canonical_plain_directory_chain(&path, "block library")
+                                    .and_then(|directory| {
+                                        directory.ok_or_else(|| "Library disappeared during scan".to_string())?;
+                                        scope.allow_directory(&path, true).map_err(|e| e.to_string())
+                                    });
+                                if let Err(error) = grant {
+                                    log::warn!("[Library] Cannot expose toolbox for {id}: {error}");
+                                    diagnostics.push(library_diagnostic(
+                                        "toolbox-access-denied",
+                                        "error",
+                                        format!("Cannot open this library in the toolbox: {error}"),
+                                    ));
+                                }
+                            }
+                        }
+
                         let vendor = manifest.as_ref().and_then(|m| m.vendor.clone());
                         let vendor_category = manifest.as_ref().and_then(|m| m.vendor_category.clone());
                         let vendor_category_en = manifest.as_ref().and_then(|m| m.vendor_category_en.clone());
