@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { AI_ATTACHMENT_ACCEPT, aiAttachmentBytes, importAiAttachment, validateAiAttachments, type AiAttachment } from '../services/ai_attachments';
+import { AI_ATTACHMENT_ACCEPT, AI_ATTACHMENT_LIMIT, AI_INLINE_LIMIT, pastedCodeFiles, aiAttachmentBytes, importAiAttachment, validateAiAttachments, type AiAttachment } from '../services/ai_attachments';
 import * as Blockly from 'blockly';
 import { ArrowUp, ArrowLeft, Check, ChevronDown, CircleAlert, CircuitBoard, Code2, Gauge, Loader2, MessageSquare, Plus, Settings2, Sparkles, Square, Undo2, X, History, Pencil, Trash2, Paperclip, FileText, FolderOpen, Copy, Wrench } from 'lucide-react';
 import { applyAiPreview, aiWorkspaceSnapshot, type AiPreview } from '../services/ai_workspace';
@@ -10,7 +10,9 @@ import type { AiTaskProgress, AiValidationRecord } from '../services/ai_candidat
 import type { AiLibraryPreview } from '../services/ai_library_authoring';
 import { aiRequirementStatus, type AiAcceptance, type AiBehaviorResult } from '../services/ai_acceptance';
 import type { AiTaskCheckpoint } from '../services/ai_task_checkpoint';
-import { validateAiContext, type AiMemory, type AiUsage, type AiChatMessage } from '../services/ai_context';
+import { AiTurnInbox, type AiFollowUp } from '../services/ai_turn_inbox';
+import { AiTokenBudget } from './AiTokenBudget';
+import { validateAiContext, formatTokenBudget, TOKEN_K, type AiMemory, type AiUsage, type AiChatMessage } from '../services/ai_context';
 import { DEFAULT_AI_PREFERENCES, AiChatWriter, newAiChat, loadAiPreferences, saveAiPreferences, listAiChats, loadAiChat, deleteAiChat, type AiPreferences, type AiChat, type AiChatListEntry } from '../services/ai_chat_store';
 import './AiAssistantPanel.css';
 import { AiMarkdownContent } from './AiMarkdownContent';
@@ -60,6 +62,8 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
     const [draft, setDraft] = useState('');
     const [attachments, setAttachments] = useState<AiAttachment[]>([]);
     const [importing, setImporting] = useState(false);
+    const [previewFileId, setPreviewFileId] = useState('');
+    const previewFile = attachments.find(f => f.id === previewFileId);
     const [loadingModels, setLoadingModels] = useState(false);
     const [manualModel, setManualModel] = useState(false);
     const listedModel = connection.modelChoices.includes(connection.model);
@@ -101,6 +105,12 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
     const [stream, setStream] = useState('');
     const [step, setStep] = useState('');
     const [busy, setBusy] = useState(false);
+    const inbox = useRef<AiTurnInbox | null>(null);
+    const [accepting, setAccepting] = useState(false);
+    const [queue, setQueue] = useState<(AiFollowUp & {scope:string})[]>([]);
+    const [paused, setPaused] = useState(false);
+    const queueScope = JSON.stringify([chat.id, props.sessionKey, props.host.target(), connection.baseUrl, connection.model, intent.id]);
+    const boundQueue = useRef(queueScope);
     const [stopping, setStopping] = useState(false);
     const [plan, setPlan] = useState<string[]>([]);
     const [progress, setProgress] = useState<AiTaskProgress[]>([]);
@@ -172,6 +182,12 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
     };
 
     useEffect(() => {
+        if (boundQueue.current !== queueScope) {
+            boundQueue.current = queueScope;
+            setQueue([]); setPaused(false);
+        }
+    }, [queueScope]);
+    useEffect(() => {
         let cancelled = false;
         loadAiPreferences().then(value => { if (!cancelled) { if (value) { sessionConnection = { ...DEFAULT_AI_PREFERENCES, ...value, apiKey: value.apiKey || sessionConnection.apiKey }; setConnection(sessionConnection); } setPreferencesReady(true); } })
             .catch(cause => { if (!cancelled) { setError(tr('读取全局设置失败：', 'Failed to load AI settings: ') + reasonText(cause)); setPreferencesReady(true); } });
@@ -180,6 +196,7 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
     useEffect(() => {
         let cancelled = false;
         request.current?.abort(); request.current = null; setBusy(false); setStoreReady(false); setPage('chat');
+        inbox.current = null; setAccepting(false);
         setMessages([]); setDraft(''); setMemory(undefined); setPreview(undefined); setStoreStatus(tr('正在读取聊天', 'Loading chats'));
         void (async () => {
             try {
@@ -214,6 +231,7 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
     useEffect(() => { setLibraryPreview(undefined); setLibraryLoaded(false); }, [props.sessionKey]);
     useEffect(() => {
         if (props.open) return;
+        setPaused(true);
         setPage('chat');
         request.current?.abort();
         // Keep the request busy until native compilation/installation settles.
@@ -288,6 +306,7 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
     }, [messages, stream, step, preview, expanded, error, notice]);
 
     const stop = () => {
+        setPaused(true);
         request.current?.abort(); setStopping(true);
         setStream(''); setStep(tr('正在停止模型请求和候选编译…', 'Stopping model request and candidate build…'));
     };
@@ -298,11 +317,15 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
         input.current?.focus();
     };
     const addAttachments = async (files: File[]) => {
-        if (!files.length || importing || busy || applying) return;
+        if (!files.length) return;
+        if (importing || stopping || applying) {
+            setError(tr('当前任务尚未结束，未添加附件。请稍后重新粘贴。', 'Busy. Nothing attached; please paste again when ready.'));
+            return;
+        }
         const generation = ++importGeneration.current, session = latest.current.sessionKey, chatId = chatRef.current.id;
         setImporting(true);setError('');
         try {
-            if (files.length + attachments.length > 4) throw Error(tr('每条消息最多附加 4 个文件', 'Up to 4 files can be attached per message'));
+            if (files.length + attachments.length > AI_ATTACHMENT_LIMIT) throw Error(tr('每条消息最多附加 4 个文件', 'Up to 4 files can be attached per message'));
             const imported = await Promise.all(files.map(importAiAttachment));
             if (!mount.current || generation !== importGeneration.current || session !== latest.current.sessionKey || chatId !== chatRef.current.id) return;
             const combined=validateAiAttachments([...attachments, ...imported]);
@@ -356,36 +379,71 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
             return true;
         }finally{try{permit.check();grant('upload',false);}catch{/* A revoked or replaced grant stays unchanged. */}}
     };
-    const send = async (resume?: AiTaskCheckpoint) => {
-        if ((!draft.trim() && !attachments.length && !resume) || importing || savingSettings || busy || applying || chatAction || !storeReady || !preferencesReady || props.disabledReason || storeError) return;
+    const canSubmit = Boolean(draft.trim() || attachments.length) && !importing && !savingSettings && !applying && !stopping && !chatAction && storeReady && preferencesReady && !storeError;
+    const queueBlocked = !!preview || (!!libraryPreview && !libraryLoaded);
+    const submitFollowUp = (steer: boolean, queued?: AiFollowUp) => {
+        if (stopping || !busy || !request.current || request.current.signal.aborted || (!queued && !canSubmit)) return;
+        const item = queued || { id:crypto.randomUUID(), text:draft.trim() || tr('请结合附件继续。','Continue using the attachments.'), attachments };
+        const used = aiAttachmentBytes(messages.flatMap(m => m.attachments || [])) + 2 * aiAttachmentBytes([...queue.flatMap(m => m.attachments), ...(queued ? [] : attachments)]);
+        if (used > 8*1024*1024) { setError(tr('当前聊天附件过多，请移除部分附件或新建聊天。','Too many attachments. Remove some or start a new chat.')); return; }
+        if (steer) {
+            if (!inbox.current || sourceReview) return;
+            const ws = latest.current.host.workspace();
+            if (!ws) return;
+            const filter = new AiPrivacyFilter(ws, connection.apiKey);
+            const clean = {id:item.id, text:filter.redact(item.text), attachments:item.attachments.map(f => f.kind === 'text' ? {...f, content:filter.redact(f.content)} : f)};
+            try { inbox.current.insert(clean); }
+            catch (cause) { setError(reasonText(cause)); return; }
+            setMessages(old => [...old, {...clean, role:'user'}]);
+            setStream(''); setStep(tr('已插入，正在更新当前任务…', 'Updating the current task…')); follow.current=true;
+            if (queued) setQueue(old => old.filter(q => q.id !== queued.id));
+        } else {
+            if (queue.length >= 10) {setError(tr('最多排队 10 条消息。', 'Up to 10 messages can be queued.'));return;}
+            setQueue(old => [...old, {...item, scope:queueScope}]);
+        }
+        if (!queued) {setDraft(''); setAttachments([]);}
+        setError(''); input.current?.focus();
+    };
+    const send = async (resume?: AiTaskCheckpoint, queued?: AiFollowUp) => {
+        const text = queued?.text ?? draft;
+        const files = queued?.attachments ?? attachments;
+        if ((!text.trim() && !files.length && !resume) || importing || savingSettings || busy || request.current || applying || chatAction || !storeReady || !preferencesReady || props.disabledReason || storeError) return;
         if (!canConnect) { setPage('settings'); return; }
-        if(!resume && aiAttachmentBytes(messages.flatMap(m=>m.attachments||[]))+2*aiAttachmentBytes(attachments)>8*1024*1024){setError(tr('这份聊天的附件接近上限，请新建聊天，或移除待发送附件；已有聊天保留。', 'Attachments in this chat are near the limit. Start a new chat or remove pending attachments; existing chats are preserved.'));return;}
+        if(!resume && aiAttachmentBytes(messages.flatMap(m=>m.attachments||[]))+2*aiAttachmentBytes(files)>8*1024*1024){setPaused(true);setError(tr('这份聊天的附件接近上限，请新建聊天，或移除待发送附件；已有聊天保留。', 'Attachments in this chat are near the limit. Start a new chat or remove pending attachments; existing chats are preserved.'));return;}
         const controller = new AbortController(); request.current = controller;
         const started = performance.now();
         const current = () => mount.current && request.current === controller && !controller.signal.aborted;
-        const prompt = resume ? tr('继续已保存任务，保留原需求和固定验收条件，重新验证后完成任务。', 'Resume the saved task, keep the original requirements and fixed acceptance checks, re-verify, and complete the task.') : draft.trim() || tr('请结合所附资料协助当前工程。', 'Please assist with the current project using the attached materials.');
+        const prompt = resume ? tr('继续已保存任务，保留原需求和固定验收条件，重新验证后完成任务。', 'Resume the saved task, keep the original requirements and fixed acceptance checks, re-verify, and complete the task.') : text.trim() || tr('请结合所附资料协助当前工程。', 'Please assist with the current project using the attached materials.');
+        const turnInbox = new AiTurnInbox(resume?.prompt || prompt);
+        inbox.current = turnInbox; setAccepting(true);
+        if (queued) setQueue(old => old.filter(q => q.id !== queued.id));
+        else if (!queue.length) setPaused(false);
         const privateFilter = latest.current.host.workspace() ? new AiPrivacyFilter(latest.current.host.workspace()!, connection.apiKey) : undefined;
         const safePrompt = privateFilter?.redact(prompt) || prompt;
         const requestIdentity = latest.current.host.identity();
         const requestSession = latest.current.sessionKey;
         const permit=authority.current, ticket=permit.ticket;
         uploadAfterApply.current=null;
-        const mayUpload=!resume && scope.current.kind==='repair' && permit.grants.upload;
+        const mayUpload=!resume && !queued && scope.current.kind==='repair' && permit.grants.upload;
         const checkGrant=()=>{
             controller.signal.throwIfAborted();
             if(!mount.current||!latest.current.open||authority.current!==permit||!permit.grants.upload||permit.ticket!==ticket)throw Error(tr('单次上传授权已失效，未启动新的刷写', 'One-time upload grant expired; no new flash started'));
         };
         let committedLibrary = false, committedProject = false;
         const createdPaths:string[]=[];
-        const sentAttachments = resume ? [] : attachments.map(f=>f.kind==='text'?{...f,content:privateFilter?.redact(f.content)||f.content}:f);
-        setAttachments([]);
+        const sentAttachments = resume ? [] : files.map(f=>f.kind==='text'?{...f,content:privateFilter?.redact(f.content)||f.content}:f);
+        if (!queued && !resume) { setAttachments([]); setDraft(''); }
+        const recoverInput = () => {
+            if (resume || chatRef.current.draft || chatRef.current.draftAttachments?.length) return;
+            setDraft(prompt); setAttachments(sentAttachments);
+        };
         setLibraryPreview(undefined); setLibraryLoaded(false);
         setAcceptance(resume?.acceptance); setBehavior(undefined); if (!resume) { setTask(undefined); setChat(old => ({ ...old, taskError: undefined })); }
-        setDraft(''); setError(''); setNotice(''); setPreview(undefined); setStale(false); setStream(''); setBusy(true); setStopping(false); setPlan([]); setProgress([]); setValidations([]); follow.current = true;
+        setError(''); setNotice(''); setPreview(undefined); setStale(false); setStream(''); setBusy(true); setStopping(false); setPlan([]); setProgress([]); setValidations([]); follow.current = true;
         setMessages(old => [...old, { id: crypto.randomUUID(), role: 'user' as const, text: safePrompt, attachments: sentAttachments }]);
         if (!messages.length && (chat.title === '新聊天' || chat.title === 'New chat')) setChat(old => ({ ...old, title: safePrompt.replace(/\s+/g,' ').slice(0,60) }));
         try {
-            const result = await runAiTask({ prompt, attachments: sentAttachments, autoApply: connection.autoApply, conversation: messages, memory, contextSettings: connection,
+            const result = await runAiTask({ inbox:turnInbox, prompt, attachments: sentAttachments, autoApply: connection.autoApply, conversation: messages, memory, contextSettings: connection,
                 resume, onCheckpoint: value => { if (mount.current && request.current === controller && latest.current.sessionKey === requestSession) setTask(value); },
                 onAcceptance: value => { if (current()) setAcceptance(value); },
                 onBehavior: value => { if (current()) { setBehavior(value); setMessages(old => [...old, { id: crypto.randomUUID(), role: 'assistant', text: tr(`行为验证记录：${value.status === 'passed' ? '固定场景通过' : value.status === 'failed' ? '存在失败断言' : '未验证'}，${value.checks.length} 项断言，${(value.elapsedMs/1000).toFixed(1)} 秒。${value.reason || ''}${value.checks.filter(c=>!c.ok).map(c=>`\n${c.id}：期望${c.expected}，实际${c.actual}`).join('').slice(0,2400)}\n固件指令模拟，未连接真机。`, `Behavior check: ${value.status === 'passed' ? 'scenario passed' : value.status === 'failed' ? 'assertions failed' : 'unverified'}, ${value.checks.length} assertions, ${(value.elapsedMs/1000).toFixed(1)}s. ${value.reason || ''}${value.checks.filter(c=>!c.ok).map(c=>`\n${c.id}: expected ${c.expected}, got ${c.actual}`).join('').slice(0,2400)}\nFirmware instruction simulation; no physical board connected.`) }]); } },
@@ -429,6 +487,7 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
                     if (current()) { setStep(text); setProgress(old => old[old.length - 1]?.text === text ? old : [...old.slice(-49), { text, elapsedMs: Math.round(performance.now() - started) }]); }
                 } });
             if (!current()) { if(result.library) await latest.current.host.library?.discard(result.library.token); return; }
+            inbox.current = null; setAccepting(false);
             planIdentity.current = result.identity || requestIdentity;
             setStream(''); setPreview(result.preview); setExpanded(false);
             setMessages(old => [...old, { id: crypto.randomUUID(), role: 'assistant' as const, text: result.text }]);
@@ -456,11 +515,13 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
                 }
             }
         } catch (cause) {
-            if (current()) { setError(reasonText(cause)); setStream(''); setDraft(old=>old||prompt); setAttachments(sentAttachments); }
+            if (current()) { setError(reasonText(cause)); setStream(''); setPaused(true); recoverInput(); }
         } finally {
             if(mayUpload && authority.current===permit && permit.grants.upload && permit.ticket===ticket && (!uploadAfterApply.current || controller.signal.aborted))grant('upload',false);
             if (mount.current && request.current === controller) {
-            if (controller.signal.aborted && latest.current.sessionKey === requestSession) { if(!committedProject)setPreview(undefined); setNotice((committedProject ? tr('积木修改已经应用，可撤销。后续任务已停止。', 'Block edits were already applied (undoable). Subsequent steps stopped.') : committedLibrary ? tr('已停止。已安装的库保留；当前工程积木未修改。', 'Stopped. Installed library was kept; project blocks were not modified.') : tr('已停止，本次请求未修改工程积木。', 'Stopped; no project blocks were modified.'))+(createdPaths.length?tr(` 已写入的 ${createdPaths.length} 个源码文件保留。`, ` ${createdPaths.length} written source file(s) were kept.`):'')); if(!committedProject){setDraft(old=>old||prompt);setAttachments(sentAttachments);} }
+            inbox.current = null; setAccepting(false);
+            if (controller.signal.aborted) setPaused(true);
+            if (controller.signal.aborted && latest.current.sessionKey === requestSession) { if(!committedProject)setPreview(undefined); setNotice((committedProject ? tr('积木修改已经应用，可撤销。后续任务已停止。', 'Block edits were already applied (undoable). Subsequent steps stopped.') : committedLibrary ? tr('已停止。已安装的库保留；当前工程积木未修改。', 'Stopped. Installed library was kept; project blocks were not modified.') : tr('已停止，本次请求未修改工程积木。', 'Stopped; no project blocks were modified.'))+(createdPaths.length?tr(` 已写入的 ${createdPaths.length} 个源码文件保留。`, ` ${createdPaths.length} written source file(s) were kept.`):'')); if(!committedProject){recoverInput();} }
             setBusy(false); setStopping(false); setStep(''); request.current = null;
         } }
     };
@@ -523,6 +584,14 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
         } catch(cause) { setStoreError(reasonText(cause)); } finally { setChatAction(false); }
     };
     const close = () => { if (busy) stop(); props.onClose(); };
+    useEffect(() => {
+        const next = queue[0];
+        if (!next || next.scope !== queueScope || paused || busy || request.current || stopping || queueBlocked
+            || !props.open || page !== 'chat' || props.disabledReason || storeError || !canConnect || !storeReady || !preferencesReady
+            || chatAction || importing || applying || savingSettings) return;
+        void send(undefined, next);
+    }, [queue, queueScope, paused, busy, stopping, queueBlocked, props.open, page, props.disabledReason, storeError,
+        canConnect, storeReady, preferencesReady, chatAction, importing, applying, savingSettings]);
     if (!props.open) return null;
     const maxWidth = Math.max(0, Math.min(860, drawer ? available - 32 : available - 360));
     const minWidth = Math.min(320, maxWidth);
@@ -589,8 +658,12 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
             {connection.apiProtocol !== 'responses' && <label>{tr('思考参数协议', 'Reasoning protocol')}<select value={connection.reasoningProtocol} onChange={e=>setConnection({...connection,reasoningProtocol:e.target.value,reasoningEffort:'auto'})}><option value="auto">{tr('自动（识别官方 DeepSeek 地址）', 'Auto (detect official DeepSeek endpoint)')}</option><option value="standard">{tr('标准 reasoning_effort', 'Standard reasoning_effort')}</option><option value="deepseek">DeepSeek thinking + reasoning_effort</option></select></label>}
             <div className="ck-ai-setting-divider"/>
             <h3>{tr('上下文与用量', 'Context & Usage')}</h3>
-            <label>{tr('上下文预算（tokens）', 'Context budget (tokens)')}<input aria-label={tr('上下文预算', 'Context budget')} type="number" min={16384} max={262144} step={1024} value={connection.contextTokens} onChange={e=>setConnection({...connection,contextTokens:Number(e.target.value)})}/></label>
-            <label>{tr('单次回复预留（tokens）', 'Response reserve (tokens)')}<input aria-label={tr('单次回复预留', 'Response reserve')} type="number" min={1024} max={32768} step={1024} value={connection.responseTokens} onChange={e=>setConnection({...connection,responseTokens:Number(e.target.value)})}/></label>
+            <AiTokenBudget label={tr('上下文预算', 'Context budget')} value={connection.contextTokens}
+                onChange={contextTokens => setConnection(old => ({...old,contextTokens}))}/>
+            <AiTokenBudget label={tr('单次回复预留', 'Response reserve')} reply value={connection.responseTokens}
+                max={Math.min(32 * TOKEN_K, Number.isFinite(connection.contextTokens) && connection.contextTokens >= 16 * TOKEN_K ? Math.floor(connection.contextTokens / 2) : 32 * TOKEN_K)}
+                onChange={responseTokens => setConnection(old => ({...old,responseTokens}))}/>
+            <small className="ck-ai-budget-help">{tr('可直接输入 128K、1M 或完整数字。上限 2M，以模型实际支持为准。', 'Type 128K, 1M or an exact count. Limit: 2M, subject to model support.')}</small>
             <label className="ck-ai-checkbox"><input type="checkbox" checked={connection.autoCompact} onChange={e=>setConnection({...connection,autoCompact:e.target.checked})}/>{tr('输入预算达到约 80% 时自动压缩', 'Auto-compact when input reaches ~80% of budget')}</label>
             <p className="ck-ai-privacy">{tr('预算应不超过所用模型的实际限制。包含工具定义、历史和回复预留，用量为估算，账单以服务商为准。压缩也会调用模型；完整聊天仍保留在本机。', 'Keep budget within your model’s real limit. Includes tool definitions, history, and reply reserve; counts are estimates. Compaction also calls the model while keeping full history locally.')}</p>
             <p className="ck-ai-privacy">{tr('密钥用当前 Windows 用户加密保存，不写入工程或导出包。修改 API 地址会清空输入框中的旧密钥，避免发给错误服务。', 'API keys are encrypted per Windows user and never written into projects or bundles. Changing the API URL clears the key field to prevent leaking it to another endpoint.')}</p>
@@ -702,15 +775,48 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
                 }}><Undo2 size={14} />{tr('撤销本次修改', 'Undo this edit')}</button>}
             </div>
             <footer className="ck-ai-composer">
+                {queue.length>0 && <section className="ck-ai-queue" aria-label={tr('待发消息','Message queue')}>
+                    <div><span>{tr('排队中','Queued')} · {queue.length}</span>
+                        {queueBlocked && !busy ? <small>{tr('等待处理方案','Review pending')}</small> :
+                            <button type="button" onClick={()=>setPaused(!paused)}>{paused ? tr('继续发送','Resume') : tr('暂停队列','Pause')}</button>}
+                    </div>
+                    <div className="ck-ai-queue-items">{queue.map((item,index)=><div key={item.id}>
+                        <span title={item.text}>{index+1}. {item.attachments.length ? '＋'+item.attachments.length+' · ' : ''}{item.text}</span>
+                        {busy && accepting && <button type="button" disabled={stopping||!!sourceReview} onClick={()=>submitFollowUp(true,item)}>{tr('插入','Steer')}</button>}
+                        <button type="button" title={tr('移除','Remove')} aria-label={tr('移除排队消息 ','Remove queued message ')+(index+1)} onClick={()=>setQueue(old=>old.filter(q=>q.id!==item.id))}><X size={12}/></button>
+                    </div>)}</div>
+                </section>}
                 {props.disabledReason && <p className="ck-ai-disabled" role="status">{props.disabledReason}</p>}
                 {intent.kind === 'library' ? <label className="ck-ai-library-auto"><input type="checkbox" checked={autoInstallLibrary} disabled={busy || applying} onChange={e=>setAutoInstallLibrary(e.target.checked)}/>{tr('验证通过后自动安装并加载', 'Auto-install and load after verification')}</label> : intent.kind !== 'generate' && <div className="ck-ai-intent">{modeLabel[intent.kind]}{intent.blockId ? tr(' · 已选中积木', ' · Block selected') : ''}</div>}
                 <input ref={fileInput} type="file" accept={AI_ATTACHMENT_ACCEPT} multiple hidden aria-label={tr('选择 AI 附件', 'Choose AI attachments')} onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';void addAttachments(files);}}/>
-                {attachments.length>0&&<div className="ck-ai-attachments" aria-label={tr('待发送附件', 'Pending attachments')}>{attachments.map(file=><div key={file.id}><span title={`${file.name} · ${Math.ceil(file.size/1024)} KB`}>{file.kind==='image'?<img src={file.content} alt=""/>:<FileText size={14}/>}<span>{file.name}</span></span><button type="button" aria-label={tr(`移除附件 ${file.name}`, `Remove attachment ${file.name}`)} disabled={busy||applying||importing} onClick={()=>setAttachments(old=>old.filter(f=>f.id!==file.id))}><X size={13}/></button></div>)}</div>}
+                {attachments.length>0&&<div className="ck-ai-attachments" aria-label={tr('待发送附件', 'Pending attachments')}>{attachments.map(file=><div key={file.id}><button type="button" className="ck-ai-preview-file" aria-expanded={file.id===previewFileId} onClick={()=>setPreviewFileId(file.id===previewFileId?'':file.id)} title={`${file.name} · ${Math.ceil(file.size/1024)} KB`}>{file.kind==='image'?<img src={file.content} alt=""/>:<FileText size={14}/>}<span>{file.name}</span></button><button type="button" aria-label={tr(`移除附件 ${file.name}`, `Remove attachment ${file.name}`)} disabled={stopping||applying||importing} onClick={()=>setAttachments(old=>old.filter(f=>f.id!==file.id))}><X size={13}/></button></div>)}</div>}
+                {previewFile && <div className="ck-ai-attachment-view ck-ai-pending-view">{previewFile.kind==='image'?<img src={previewFile.content} alt={previewFile.name}/>:<pre>{previewFile.content}</pre>}</div>}
                 {attachments.length>0 && <small className="ck-ai-attachment-note">{tr('发送时，附件将一并发给所选模型服务。', 'Attachments will be sent to the selected model provider.')}</small>}
-                <div className="ck-ai-input-shell"><textarea ref={input} value={draft} maxLength={6000} rows={1} aria-label={tr('发给 AI 的需求', 'Prompt for AI')} placeholder={intent.kind === 'library' ? tr('输入硬件型号、驱动接口和需要的积木…', 'Describe the hardware model, driver interface, and blocks needed…') : intent.kind === 'edit' ? tr('想怎样修改选中的积木？', 'How would you like to modify the selected blocks?') : tr('描述你想搭建或修改的功能…', 'Describe what you want to build or change…')} disabled={applying}
-                    onPaste={event=>{const files=Array.from(event.clipboardData.files);if(files.length){event.preventDefault();void addAttachments(files);}}}
-                    onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} />
-                    <div className="ck-ai-input-bottom"><button type="button" className="ck-ai-attach" aria-label={tr('添加图片或文件', 'Attach image or file')} title={tr('添加图片或文件', 'Attach image or file')} disabled={busy||applying||importing} onClick={()=>fileInput.current?.click()}>{importing?<Loader2 size={16} className="ck-ai-spin"/>:<Paperclip size={16}/>}</button><button type="button" className="ck-ai-inline-action" disabled={busy||applying} onClick={()=>startTask('repair',tr('请读取最近一次编译的诊断，分析错误原因并提出最小修改方案。', 'Read the latest build diagnostics, explain the error, and propose a minimal fix.'))}><Wrench size={13}/>{tr('分析最新错误', 'Analyze Error')}</button>{busy ? <button type="button" className="ck-ai-send" aria-label={tr('停止 AI 请求', 'Stop AI request')} title={tr('停止请求', 'Stop')} disabled={stopping} onClick={stop}><Square size={14} fill="currentColor" /></button> : <button type="button" className="ck-ai-send" aria-label={tr('发送需求', 'Send prompt')} title={tr('发送（Ctrl + Enter）', 'Send (Ctrl + Enter)')} disabled={(!draft.trim()&&!attachments.length) || importing || savingSettings || applying || chatAction || !storeReady || !preferencesReady || Boolean(props.disabledReason) || Boolean(storeError)} onClick={() => void send()}><ArrowUp size={18} /></button>}</div>
+                <div className="ck-ai-input-shell"><textarea ref={input} value={draft} maxLength={AI_INLINE_LIMIT} rows={1} aria-label={tr('发给 AI 的需求', 'Prompt for AI')} placeholder={busy ? tr('排队发送，或插入当前任务…','Queue a message or steer this task…') : intent.kind === 'library' ? tr('输入硬件型号、驱动接口和需要的积木…', 'Describe the hardware model, driver interface, and blocks needed…') : intent.kind === 'edit' ? tr('想怎样修改选中的积木？', 'How would you like to modify the selected blocks?') : tr('描述你想搭建或修改的功能…', 'Describe what you want to build or change…')} disabled={applying}
+                    onPaste={event => {
+                        const files = Array.from(event.clipboardData.files);
+                        const text = event.clipboardData.getData('text/plain');
+                        const area = event.currentTarget;
+                        const retained = area.value.length - (area.selectionEnd - area.selectionStart);
+                        if (!files.length && text.length + retained <= AI_INLINE_LIMIT) return;
+                        event.preventDefault();
+                        try {
+                            const code = pastedCodeFiles(text, retained, AI_ATTACHMENT_LIMIT - attachments.length - files.length, tr('粘贴代码', 'Pasted code'));
+                            void addAttachments([...files, ...code]);
+                        } catch (cause) { setError(reasonText(cause)); }
+                    }}
+                    onChange={event => setDraft(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); if (busy) submitFollowUp(event.shiftKey); else void send(); } }} />
+                    <div className="ck-ai-input-bottom">
+                        <button type="button" className="ck-ai-attach" aria-label={tr('添加图片或文件', 'Attach image or file')} title={tr('添加图片或文件', 'Attach image or file')} disabled={stopping||applying||importing} onClick={()=>fileInput.current?.click()}>{importing?<Loader2 size={16} className="ck-ai-spin"/>:<Paperclip size={16}/>}</button>
+                        {busy ? <>
+                            <button type="button" className="ck-ai-inline-action ck-ai-queue-btn" disabled={!canSubmit} title={tr('当前任务结束后发送（Ctrl + Enter）','Send after this task (Ctrl + Enter)')} onClick={()=>submitFollowUp(false)}>{tr('排队','Queue')}</button>
+                            <button type="button" className="ck-ai-inline-action" disabled={!canSubmit||!accepting||!!sourceReview} title={tr('补充到当前任务（Ctrl + Shift + Enter）','Steer this task (Ctrl + Shift + Enter)')} onClick={()=>submitFollowUp(true)}>{tr('插入','Steer')}</button>
+                            <button type="button" className="ck-ai-send" aria-label={tr('停止 AI 请求', 'Stop AI request')} title={tr('停止请求并暂停队列', 'Stop and pause queue')} disabled={stopping} onClick={stop}><Square size={14} fill="currentColor" /></button>
+                        </> : <>
+                            <button type="button" className="ck-ai-inline-action" disabled={applying} onClick={()=>startTask('repair',tr('请读取最近一次编译的诊断，分析错误原因并提出最小修改方案。', 'Read the latest build diagnostics, explain the error, and propose a minimal fix.'))}><Wrench size={13}/>{tr('分析最新错误', 'Analyze Error')}</button>
+                            <button type="button" className="ck-ai-send" aria-label={tr('发送需求', 'Send prompt')} title={tr('发送（Ctrl + Enter）', 'Send (Ctrl + Enter)')} disabled={!canSubmit || !!props.disabledReason} onClick={() => void send()}><ArrowUp size={18} /></button>
+                        </>}
+                    </div>
                 </div>
                 <div className="ck-ai-controls" aria-label={tr('AI 模型与应用模式', 'AI model and apply mode')}>
                     {!canConnect ? <button className="ck-ai-model-connect" type="button" disabled={!preferencesReady||savingSettings||busy||applying} onClick={()=>{setPage('settings');setError('');}}><Settings2 size={13}/>{tr('连接模型', 'Connect Model')}</button> : <select aria-label={tr('当前 AI 模型', 'Active AI model')} title={connection.model || tr('选择模型', 'Select model')} value={connection.model} disabled={busy||applying||savingSettings} onChange={e=>{if(e.target.value==='__custom__')setPage('settings');else void updateControls({model:e.target.value,reasoningEffort:'auto'});}}>
@@ -721,8 +827,8 @@ export function AiAssistantPanel(props: AiAssistantPanelProps) {
                 </div>
                 <div className="ck-ai-statusbar">
                     <div className="ck-ai-project-path"><FolderOpen size={12}/><span title={projectPath}>{projectPath}</span><button type="button" title={tr('复制工程路径', 'Copy project path')} aria-label={tr('复制工程路径', 'Copy project path')} disabled={!props.projectKey.startsWith('file:')} onClick={()=>void navigator.clipboard.writeText(projectPath).then(()=>setNotice(tr('工程路径已复制', 'Project path copied'))).catch(()=>setError(tr('复制失败，请从路径提示中查看', 'Copy failed; check the path tooltip')))}><Copy size={12}/></button></div>
-                    <details className="ck-ai-context-details"><summary title={tr('查看上下文用量', 'View context usage')} aria-label={tr('查看上下文用量', 'View context usage')}><Gauge size={13}/>{usage ? `≈${Math.ceil(usage.estimatedInputTokens/100)/10}k / ` : ''}{Math.round(connection.contextTokens/1024)}k<ChevronDown size={11}/></summary>
-                        <div className="ck-ai-usage">{tr(`上下文预算 ${Math.round(connection.contextTokens/1024)}k · 回复预留 ${connection.responseTokens.toLocaleString()} tokens`, `Budget ${Math.round(connection.contextTokens/1024)}k · Reserve ${connection.responseTokens.toLocaleString()} tokens`)}{usage?.requests ? tr(` · ${usage.requests} 次请求`, ` · ${usage.requests} requests`) : ''}</div>
+                    <details className="ck-ai-context-details"><summary title={tr('查看上下文用量', 'View context usage')} aria-label={tr('查看上下文用量', 'View context usage')}><Gauge size={13}/>{usage ? `≈${Math.ceil(usage.estimatedInputTokens/TOKEN_K*10)/10}K / ` : ''}{formatTokenBudget(connection.contextTokens)}<ChevronDown size={11}/></summary>
+                        <div className="ck-ai-usage">{tr(`上下文预算 ${formatTokenBudget(connection.contextTokens)} · 回复预留 ${formatTokenBudget(connection.responseTokens)}`, `Budget ${formatTokenBudget(connection.contextTokens)} · Reserve ${formatTokenBudget(connection.responseTokens)}`)}{usage?.requests ? tr(` · ${usage.requests} 次请求`, ` · ${usage.requests} requests`) : ''}</div>
                         {usage?.inputTokens!=null && <div className="ck-ai-token-detail">{tr(`服务商返回：输入 ${usage.inputTokens.toLocaleString()} / 输出 ${(usage.outputTokens||0).toLocaleString()} tokens（本次合计）`, `Provider usage: ${usage.inputTokens.toLocaleString()} in / ${(usage.outputTokens||0).toLocaleString()} out tokens (session total)`)}</div>}
                         <div role="status">{storeStatus}</div>
                     </details>

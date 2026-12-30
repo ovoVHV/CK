@@ -9,11 +9,11 @@ import 'blockly/blocks';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const temp = path.resolve(root, '../../node_modules/.cache/ck-ai-tests'); fs.mkdirSync(temp, { recursive: true });
 const entry = path.join(temp, 'entry.mjs');
-fs.writeFileSync(entry, `export * from ${JSON.stringify(path.join(root, 'ai_workspace.ts'))};export * from ${JSON.stringify(path.join(root, 'ai_assistant_runtime.ts'))};export * from ${JSON.stringify(path.join(root, 'ai_candidate.ts'))};`);
+fs.writeFileSync(entry, `export * from ${JSON.stringify(path.join(root, 'ai_turn_inbox.ts'))};export * from ${JSON.stringify(path.join(root, 'ai_workspace.ts'))};export * from ${JSON.stringify(path.join(root, 'ai_assistant_runtime.ts'))};export * from ${JSON.stringify(path.join(root, 'ai_candidate.ts'))};`);
 const output = path.join(temp, 'runtime.mjs');
 await build({ entryPoints: [entry], outfile: output, platform: 'node', format: 'esm', bundle: true, packages: 'external', logLevel: 'silent' });
 const { aiAvailableCatalog, previewAiProposal, applyAiPreview, aiWorkspaceSnapshot, aiBlockSchema, aiReadWorkspace, parseAiProposal,
-    AiPrivacyFilter, validateAiConnection, runAiTask, AI_TASK_LIMITS, expandAiBlockGraph, generateAiCandidate, compactAiSchema } = await import(pathToFileURL(output));
+    AiTurnInbox, AiPrivacyFilter, validateAiConnection, runAiTask, AI_TASK_LIMITS, expandAiBlockGraph, generateAiCandidate, compactAiSchema } = await import(pathToFileURL(output));
 Blockly.defineBlocksWithJsonArray([
     { type: 'ai_test_root', message0: '程序 %1', args0: [{ type: 'input_statement', name: 'DO' }] },
     { type: 'ai_test_step', message0: '等待 %1', args0: [{ type: 'field_number', name: 'MS', value: 1000, min: 0 }], previousStatement: null, nextStatement: null },
@@ -216,6 +216,49 @@ const setupTask = (workspace, transport) => ({ prompt: '把第一个等待改为
     host: { workspace: () => workspace, catalog: () => catalog, target: () => ({ board: 'arduino:avr:uno' }), diagnostics: () => [], identity: () => 'project1', validateCandidate: async () => ({ ok: true, runId: crypto.randomUUID(), sourceSha256: 'test', elapsedMs: 10, log: 'compiled', diagnostics: [], artifactCount: 1 }) },
     signal: new AbortController().signal, onStep() {}, onText() {}, transport });
 
+test('steering interrupts a stale response without losing the task, attachments or user constraints',async()=>{
+ const ws=open(), inbox=new AiTurnInbox('original');let turns=0, prior;
+ try {
+   const task=setupTask(ws,async(req,_,signal)=>{
+     if (++turns===1) {
+       prior=req.runId;
+       inbox.insert({id:'s1',text:'改成 750 毫秒 test-key',attachments:[{id:'file-tip',name:'tip.txt',kind:'text',mime:'text/plain',size:3,content:'END'}]});
+       assert(signal.aborted);
+       return response([call('report_blocker',{reason:'obsolete'})]);
+     }
+     assert.notEqual(req.runId,prior);
+     assert.match(JSON.stringify(req.historyMessages),/500毫秒/);
+     assert.match(JSON.stringify(req.historyMessages),/750 毫秒/);
+     assert.doesNotMatch(JSON.stringify(req.historyMessages),/test-key|obsolete/);
+     if (turns===2) {
+       assert(req.tools.some(t=>t.function.name==='read_attachment'));
+       return response([call('read_attachment',{id:'file-tip'})]);
+     }
+     assert.match(req.historyMessages.at(-1).content,/END/);
+     return {content:'updated',finishReason:'stop'};
+   });
+   task.inbox=inbox;
+   assert.equal((await runAiTask(task)).text,'updated');assert.equal(turns,3);
+ }finally{ws.dispose();}
+});
+test('a correction during compilation prevents returning the old preview and keeps the validated task context',async()=>{
+ const ws=open(),inbox=new AiTurnInbox('original');let round=0,compiles=0;
+ try {
+   const task=setupTask(ws,async req=>{
+     if(!round++)return response([call('read_workspace',{})]);
+     if(round===2)return response([call('propose_change',{summary:'等待',edits:[{action:'set_field',blockId:'first',field:'MS',value:500}]})]);
+     if(round===3){
+       assert.match(req.historyMessages.at(-1).content,/调到800/);
+       assert.equal(JSON.parse(req.historyMessages.at(-2).content).applied,false);
+       return response([call('stage_changes',{summary:'等待',reset:true,edits:[{action:'set_field',blockId:'first',field:'MS',value:800}]})]);
+     }
+     return response([call('propose_change',{summary:'等待',edits:[]})]);
+   });
+   task.inbox=inbox; const validate=task.host.validateCandidate;
+   task.host.validateCandidate=async(...args)=>{if(!compiles++)inbox.insert({id:'s2',text:'调到800',attachments:[]});return validate(...args);};
+   const result=await runAiTask(task);assert.equal(result.preview.proposal.edits[0].value,800);assert.equal(compiles,2);
+ } finally{ws.dispose();}
+});
 test('serial reads do not authorize writes, revocation withholds fresh device data, files require a separate grant',async()=>{
     const ws=open();let round=0,reads=0,samples=0;
     const grants={files:false,serial:true,send:false,upload:false};

@@ -9,7 +9,7 @@ const temp=path.resolve(root,'../../node_modules/.cache/ck-ai-context-tests');fs
 const entry=path.join(temp,'entry.mjs'),output=path.join(temp,'runtime.mjs');
 fs.writeFileSync(entry,`export * from ${JSON.stringify(path.join(root,'ai_context.ts'))};export * from ${JSON.stringify(path.join(root,'ai_chat_store.ts'))};`);
 await build({entryPoints:[entry],outfile:output,platform:'node',format:'esm',bundle:true,packages:'external',logLevel:'silent'});
-const {prepareAiConversation,estimateAiTokens,validateAiContext,DEFAULT_AI_CONTEXT,splitAiToolHistory,AiChatWriter,newAiChat,historicalText,readAiChatHistory}=await import(pathToFileURL(output));
+const {parseTokenBudget,formatTokenBudget,prepareAiConversation,estimateAiTokens,validateAiContext,DEFAULT_AI_CONTEXT,splitAiToolHistory,AiChatWriter,newAiChat,historicalText,readAiChatHistory}=await import(pathToFileURL(output));
 const settings={contextTokens:16384,responseTokens:2048,autoCompact:true};
 const messages=()=>Array.from({length:40},(_,i)=>({id:`m${i}`,role:i%2?'assistant':'user',text:`必须保留第${i}项约束，`+'sample data '.repeat(300)}));
 test('older chat details remain searchable after compression and long messages have explicit continuation',()=>{
@@ -17,6 +17,14 @@ test('older chat details remain searchable after compression and long messages h
  const first=readAiChatHistory(source,{query:'GPIO17'});assert.equal(first.total,1);assert.equal(first.messages[0].nextTextOffset,6000);
  const second=readAiChatHistory(source,{messageId:'long',textOffset:6000});assert.equal(second.messages[0].nextTextOffset,null);assert(second.messages[0].text.endsWith('END'));
  assert.equal(first.messages[0].text+second.messages[0].text,source[0].text);assert.throws(()=>readAiChatHistory(source,{textOffset:1}),/messageId/);
+});
+test('context settings support K/M shorthand, exact legacy counts and an enforced 2M limit',()=>{
+ for (const [s,n] of [['32K',32768],[' 128 k ',131072],['1.5M',1572864],['2m',2097152],['2000000',2000000]]) {
+   assert.equal(parseTokenBudget(s),n);
+   assert.equal(parseTokenBudget(formatTokenBudget(n)),n);
+   assert.equal(validateAiContext({...settings,contextTokens:n}).contextTokens,n);
+ }
+ for (const s of ['2.5M','2097153','256M','1e6','2K4','0','-45K','1.2','']) assert.throws(()=>validateAiContext({...settings,contextTokens:parseTokenBudget(s)}));
 });
 test('context limits reserve output and estimates include Chinese, code and tools',()=>{
  assert.deepEqual(validateAiContext(DEFAULT_AI_CONTEXT),DEFAULT_AI_CONTEXT);

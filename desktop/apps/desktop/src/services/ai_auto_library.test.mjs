@@ -78,7 +78,8 @@ test('a bare continue after a recorded blocker still requires review when the mo
 test('library retries are separate from project attempts and duplicate submit cannot reinstall',async()=>{
  const t=fixture();const validate=t.host.library.validate;let n=0;
  t.host.library.validate=async d=>{const p=await validate(d);p.validation.ok=++n===3;return p;};
- t.state.queue=[t.begin(),t.stage,[call('submit_library')],[call('submit_library')],[call('submit_library')],req=>[call('submit_library'),...t.use(req)]];
+ const repair=value=>[call('stage_library',{files:[{path:'src/Device.h',content:'#define DEVICE_VALUE '+value}]}),call('submit_library')];
+ t.state.queue=[t.begin(),t.stage,[call('submit_library')],repair(1),repair(2),req=>[call('submit_library'),...t.use(req)]];
  try{const res=await api.runAiTask(t.input);assert(res.preview);assert.deepEqual(t.state.validations.map(v=>[v.scope,v.attempt]),[['library',1],['library',2],['library',3],['project',1]]);assert.equal(t.state.installs.length,1);}finally{t.close();}
 });
 

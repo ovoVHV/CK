@@ -72,10 +72,29 @@ test('library tool loop preserves draft through real failures and returns only c
         rounds++;const results=req.historyMessages.filter(r=>r.role==='tool').map(r=>JSON.parse(r.content));
         if(rounds===1)return {toolCalls:[call('get_library_format')],finishReason:'tool_calls'};
         if(rounds===2){id=results.find(r=>r.typePrefix).id;return {toolCalls:[call('stage_library',api.aiLibraryFormat(id).example)],finishReason:'tool_calls'};}
-        if(rounds===4){assert(results.some(r=>r.compiled===false));return {toolCalls:[call('read_library_draft',{type:id+'_write'})],finishReason:'tool_calls'};}
+        if(rounds===4)assert.match(results.at(-1).diagnostics[0].message,/__CK_PRIVATE_1__ actual compile diagnostic/);
+        if(rounds===5){
+            assert.equal(results.at(-1).skipped,true); assert.equal(compiles,1);
+            const patch=api.aiLibraryFormat(id).example;
+            patch.blocks[0].generator.template='digitalWrite({{field:PIN}}, !{{field:LEVEL}});\n';
+            return {toolCalls:[call('stage_library',patch)],finishReason:'tool_calls'};
+        }
         return {toolCalls:[call('submit_library')],finishReason:'tool_calls'};
     },async draft=>{compiles++;assert.equal(draft.blocks.length,1);api.buildAiLibrary(draft,target);return {token:'fixture-token',packageId:draft.id,name:draft.name,version:draft.version,types:[id+'_write'],files:[],source:'sample',contentSha256:'hash',validation:{ok:compiles===2,runId:crypto.randomUUID(),sourceSha256:'source',elapsedMs:1,log:compiles===1?'error: fixture actual compile diagnostic':'ok',diagnostics:[],artifactCount:compiles===2?1:0}};});
     try{const result=await api.runAiTask(t.input);assert(result.library);assert.equal(result.validations.length,2);assert.equal(t.ws.getAllBlocks(false).length,0);}finally{t.ws.dispose();}
+});
+test('library creation can inspect loaded sources without granting arbitrary package access',async()=>{
+    let calls=0,round=0;
+    const t=task(async req=>{
+        assert(req.tools.some(t=>t.function.name==='read_library_source'));
+        if(++round===1)return {toolCalls:[call('read_library_source',{packageId:'known'}),call('read_library_source',{packageId:'unknown'})],finishReason:'tool_calls'};
+        const results=req.historyMessages.filter(r=>r.role==='tool').map(r=>JSON.parse(r.content));
+        assert.deepEqual(results[0].files,['src/Device.h']);assert.match(results[1].error,/已加载/);
+        return {content:'已核对原库',finishReason:'stop'};
+    },async()=>{throw Error('must not compile')});
+    t.input.host.libraryInventory=()=>[{packageId:'known',contentSha256:'verified'}];
+    t.input.host.library.readSource=async(id,sha)=>{calls++;assert.equal(id,'known');assert.equal(sha,'verified');return {files:['src/Device.h']};};
+    try{await api.runAiTask(t.input);assert.equal(calls,1);}finally{t.ws.dispose();}
 });
 test('host without guarded installation never exposes or executes library mutation tools',async()=>{
     let validates=0;

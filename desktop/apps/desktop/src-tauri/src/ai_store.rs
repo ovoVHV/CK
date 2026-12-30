@@ -104,7 +104,7 @@ pub fn load_preferences(root: &Path) -> Result<Value, String> {
     value.as_object_mut().ok_or("AI 设置无效")?.remove("encryptedKey");
     value["apiKey"] = Value::String(key);
     text(&value,"baseUrl",2048)?;text(&value,"model",256)?;
-    let context=value["contextTokens"].as_u64().filter(|v|(16384..=262144).contains(v)).ok_or("保存的上下文设置无效")?;
+    let context=value["contextTokens"].as_u64().filter(|v|(16384..=2_097_152).contains(v)).ok_or("保存的上下文设置无效")?;
     if value["responseTokens"].as_u64().filter(|v|(1024..=32768).contains(v)&&*v<=context/2).is_none()
         || value["rememberKey"].as_bool().is_none() || value["autoCompact"].as_bool().is_none() { return Err("保存的 AI 设置无效，请重新填写；原文件保留".into()); }
     let options=preference_options(&value)?;value.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
@@ -115,7 +115,7 @@ pub fn save_preferences(root: &Path, value: Value) -> Result<(), String> {
     let base = text(&value, "baseUrl", 2048)?;
     let model = text(&value, "model", 256)?;
     let key = text(&value, "apiKey", 8192)?;
-    let context = value["contextTokens"].as_u64().filter(|v| (16384..=262144).contains(v)).ok_or("上下文预算应为 16384–262144")?;
+    let context = value["contextTokens"].as_u64().filter(|v| (16384..=2_097_152).contains(v)).ok_or("上下文预算应为 16K–2M")?;
     let response = value["responseTokens"].as_u64().filter(|v| (1024..=32768).contains(v) && *v <= context / 2).ok_or("回复预算超出范围")?;
     let remember = value["rememberKey"].as_bool().ok_or("密钥保存选项无效")?;
     let auto = value["autoCompact"].as_bool().ok_or("自动压缩选项无效")?;
@@ -293,6 +293,15 @@ mod tests {
         save_preferences(&r,prefs.clone()).unwrap();assert_eq!(load_preferences(&r).unwrap()["autoApply"],true);assert_eq!(load_preferences(&r).unwrap()["reasoningEffort"],"auto");
         let mut prefs=prefs;prefs["autoApply"]=json!(false);prefs["reasoningEffort"]=json!("high");prefs["reasoningProtocol"]=json!("standard");prefs["modelChoices"]=json!(["test","other"]);save_preferences(&r,prefs).unwrap();
         let loaded=load_preferences(&r).unwrap();assert_eq!(loaded["autoApply"],false);assert_eq!(loaded["reasoningEffort"],"high");assert_eq!(loaded["modelChoices"][1],"other");fs::remove_dir_all(r).unwrap();
+    }
+    #[test] fn context_budget_round_trips_up_to_two_megatokens() {
+        let r = root();
+        let mut prefs = json!({"baseUrl":"https://example.test/v1","model":"test","apiKey":"","contextTokens":2097152,"responseTokens":8192,"autoCompact":true,"rememberKey":false});
+        save_preferences(&r, prefs.clone()).unwrap();
+        assert_eq!(load_preferences(&r).unwrap()["contextTokens"], 2097152);
+        prefs["contextTokens"] = json!(2097153);
+        assert!(save_preferences(&r, prefs).is_err());
+        fs::remove_dir_all(r).unwrap();
     }
     #[test] fn field_repair_scope_native_schema_preserves_restriction() {
         let mut task: Value=serde_json::from_str(include_str!("../../../../../tests/fixtures/ai-phase4/checkpoint.json")).unwrap();

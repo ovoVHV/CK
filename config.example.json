@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "engineVersion": "1.0.78",
+  "engineVersion": "1.0.79",
   "paths": {
     "sysroot": "C:\\Users\\YOUR_USER\\Documents\\CK",
     "node": "C:\\Program Files\\nodejs\\node.exe",

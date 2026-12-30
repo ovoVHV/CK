@@ -6,10 +6,24 @@ export interface AiChatMessage { id: string; role: 'user' | 'assistant'; text: s
 export interface AiMemory { summary: string; throughId: string; compressions: number }
 export interface AiUsage { estimatedInputTokens: number; contextTokens: number; responseTokens: number; compressions: number; requests: number; inputTokens: number | null; outputTokens: number | null }
 export type AiHistory = NonNullable<AgentGlmChatRequest['historyMessages']>;
+export const TOKEN_K = 1024;
+export const TOKEN_M = TOKEN_K * TOKEN_K;
+export function formatTokenBudget(tokens: number) {
+    if (tokens >= TOKEN_M && tokens % TOKEN_M === 0) return tokens / TOKEN_M + 'M';
+    if (tokens >= TOKEN_K && tokens % TOKEN_K === 0) return tokens / TOKEN_K + 'K';
+    return String(tokens);
+}
+export function parseTokenBudget(text: string) {
+    const match = /^(\d+(?:\.\d+)?)\s*([km]?)$/i.exec(text.trim());
+    if (!match) return NaN;
+    const unit = match[2].toUpperCase();
+    const tokens = Number(match[1]) * (unit === 'M' ? TOKEN_M : unit === 'K' ? TOKEN_K : 1);
+    return Number.isSafeInteger(tokens) ? tokens : NaN;
+}
 export const DEFAULT_AI_CONTEXT: AiContextSettings = { contextTokens: 32768, responseTokens: 8192, autoCompact: true };
 export function validateAiContext(value: AiContextSettings): AiContextSettings {
-    if (!Number.isInteger(value.contextTokens) || value.contextTokens < 16384 || value.contextTokens > 262144) throw new Error('上下文预算须为 16384–262144 tokens');
-    if (!Number.isInteger(value.responseTokens) || value.responseTokens < 1024 || value.responseTokens > 32768 || value.responseTokens > value.contextTokens / 2) throw new Error('回复预算须为 1024–32768，且不超过上下文的一半');
+    if (!Number.isInteger(value.contextTokens) || value.contextTokens < 16384 || value.contextTokens > 2 * TOKEN_M) throw new Error('上下文预算须为 16K–2M，请选择档位或输入 128K、1M 等');
+    if (!Number.isInteger(value.responseTokens) || value.responseTokens < 1024 || value.responseTokens > 32768 || value.responseTokens > value.contextTokens / 2) throw new Error('回复预算须为 1K–32K，且不超过上下文的一半');
     if (typeof value.autoCompact !== 'boolean') throw new Error('自动压缩设置无效');
     return { contextTokens: value.contextTokens, responseTokens: value.responseTokens, autoCompact: value.autoCompact };
 }

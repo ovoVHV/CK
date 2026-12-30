@@ -745,50 +745,59 @@ fn is_dependency_scan_source_file(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-fn collect_library_internal_includes(lib_path: &std::path::Path) -> HashSet<String> {
-    let mut includes: HashSet<String> = HashSet::new();
-    if !lib_path.exists() || !lib_path.is_dir() {
-        return includes;
+// A generated package is a flat Arduino src/ wrapper. Only its active headers
+// and compiled translation units can refer to other CK packages. Do not walk
+// upstream driver trees, examples, or unrelated installed packages. The actual
+// preprocessor still decides which of the offered roots are used.
+fn wrapper_dependencies(root: &std::path::Path, headers: &HashSet<String>) -> BTreeSet<String> {
+    let mut external = BTreeSet::new();
+    let src = root.join("src");
+    let Ok(entries) = fs::read_dir(&src) else { return external };
+    let mut files = HashMap::new();
+    let mut pending = Vec::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) { continue; }
+        let path = entry.path();
+        if !is_dependency_scan_source_file(&path) { continue; }
+        let key = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !is_library_header(&path) || headers.iter().any(|h| h.eq_ignore_ascii_case(&key)) {
+            pending.push(key.clone());
+        }
+        files.insert(key, path);
     }
-
-    let walker = walkdir::WalkDir::new(lib_path).max_depth(6).into_iter();
-    for entry in walker.filter_entry(|e| !e.file_name().to_str().unwrap_or("").starts_with('.')) {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        let file_path = entry.path();
-        if !file_path.is_file() || !is_dependency_scan_source_file(file_path) {
-            continue;
-        }
-
-        let Ok(raw) = std::fs::read(file_path) else {
-            continue;
-        };
-        if raw.is_empty() || raw.len() > 2_000_000 {
-            continue;
-        }
-        let text = String::from_utf8_lossy(&raw);
-        for include in get_required_headers(&text) {
-            includes.insert(include);
+    let includes = Regex::new(r#"(?m)^[\t ]*#[\t ]*include[\t ]*[<"]([^>"\r\n]+)[>"]"#).unwrap();
+    let mut visited = HashSet::new();
+    while let Some(key) = pending.pop() {
+        if !visited.insert(key.clone()) { continue; }
+        let Some(path) = files.get(&key) else { continue };
+        if !path.metadata().is_ok_and(|m| m.len() <= 256_000) { continue; }
+        let Ok(body) = fs::read_to_string(path) else { continue };
+        for hit in includes.captures_iter(&body) {
+            let header = hit[1].trim().trim_start_matches("./");
+            let local = header.to_ascii_lowercase();
+            if files.contains_key(&local) {
+                pending.push(local);
+            } else if !is_likely_platform_or_toolchain_header(header) {
+                external.insert(header.to_string());
+            }
         }
     }
-
-    includes
+    external
 }
 
-fn expand_candidate_dependencies_by_includes(
-    _selected_candidate_indices: &mut HashSet<usize>,
-    _selected_reason_headers: &mut HashMap<usize, String>,
-    _candidates: &[LibraryCandidate],
-    _header_provider_map: &HashMap<String, Vec<usize>>,
-) {
-    // [OPTIMIZATION]
-    // Deliberately empty! We defer to arduino-cli to resolve transitive dependencies
-    // using its built-in advanced library resolver.
-    // Deep recursive text-based scanning of `#include` in all `.cpp` files is highly unsafe.
-    // It ignores `#ifdef` guards and can pull in incompatible libraries causing massive
-    // compile failures and severely slowing down the compiler by flooding it with
-    // dozens of `--library` flags.
+// Reuse the same provider priority and cache for trial builds, installed
+// projects and uploads. The draft's own names shadow any installed version.
+fn build_required_headers(code: &str, draft: Option<&std::path::Path>) -> Vec<String> {
+    let mut headers = project_required_headers(code);
+    if let Some(root) = draft {
+        let deps = wrapper_dependencies(root, &headers);
+        let own = scan_library_headers(root);
+        headers.retain(|name| !own.iter().any(|h| h.eq_ignore_ascii_case(name)));
+        headers.extend(deps);
+    }
+    let mut sorted: Vec<_> = headers.into_iter().collect();
+    sorted.sort();
+    sorted
 }
 
 fn candidate_resolution_input_hash(
@@ -840,10 +849,11 @@ fn resolve_ck_library_candidates(
         }
     }
 
-    let mut selected_candidate_indices: HashSet<usize> = HashSet::new();
-    let mut selected_reason_headers: HashMap<usize, String> = HashMap::new();
-
-    for req in required_headers_sorted {
+    let mut pending: std::collections::VecDeque<_> = required_headers_sorted
+        .iter().cloned().map(|h| (h, false)).collect();
+    let mut requested: HashSet<_> = required_headers_sorted.iter().cloned().collect();
+    while let Some((header, indirect)) = pending.pop_front() {
+        let req = &header;
         let mut provider_indices_opt: Option<&Vec<usize>> = None;
         for lookup_key in header_lookup_keys(req) {
             if let Some(found) = header_provider_map.get(&lookup_key) {
@@ -856,49 +866,28 @@ fn resolve_ck_library_candidates(
             continue;
         };
 
-        let best_idx =
-            pick_best_candidate_for_header(provider_indices, candidates, req, board_arch);
-        selected_candidate_indices.insert(best_idx);
-        selected_reason_headers
-            .entry(best_idx)
-            .or_insert_with(|| req.clone());
-
-        let final_path = finalize_candidate_path_for_cli(&candidates[best_idx].path, Some(req));
-        if added_paths.insert(final_path.clone()) {
-            final_libs.push(final_path.clone());
-        }
-        include_resolved_to_ck.push(format!("{} -> {}", req, final_path.display()));
-    }
-
-    expand_candidate_dependencies_by_includes(
-        &mut selected_candidate_indices,
-        &mut selected_reason_headers,
-        candidates,
-        &header_provider_map,
-    );
-
-    let mut selected_sorted: Vec<usize> = selected_candidate_indices.into_iter().collect();
-    selected_sorted.sort_unstable();
-
-    for idx in selected_sorted {
-        let header_hint = selected_reason_headers.get(&idx).map(|s| s.as_str());
-        let final_path = finalize_candidate_path_for_cli(&candidates[idx].path, header_hint);
-        if added_paths.insert(final_path.clone()) {
-            final_libs.push(final_path.clone());
-            if let Some(reason) = header_hint {
-                include_resolved_to_ck.push(format!(
-                    "(dep) {} -> {}",
-                    reason,
-                    final_path.display()
-                ));
-            } else {
-                include_resolved_to_ck.push(format!(
-                    "(dep) {} -> {}",
-                    candidates[idx].path.display(),
-                    final_path.display()
-                ));
+        let compatible: Vec<_>;
+        let providers = if indirect {
+            compatible = provider_indices.iter().copied().filter(|&idx| {
+                candidate_architecture_match_score(&candidates[idx], board_arch) > 0
+                    && candidate_header_match_score(&candidates[idx], req) > 0
+            }).collect();
+            if compatible.is_empty() { continue; }
+            &compatible
+        } else { provider_indices };
+        let best_idx = pick_best_candidate_for_header(providers, candidates, req, board_arch);
+        let root = &candidates[best_idx].path;
+        if bundled_arduino::is_block_package(root) && root.join("src").is_dir() {
+            for dep in wrapper_dependencies(root, &HashSet::from([header.clone()])) {
+                if requested.insert(dep.clone()) { pending.push_back((dep, true)); }
             }
         }
+        let final_path = finalize_candidate_path_for_cli(root, Some(req));
+        if added_paths.insert(final_path.clone()) {
+            final_libs.push(final_path.clone());
+        }
+        let prefix = if indirect { "(dep) " } else { "" };
+        include_resolved_to_ck.push(format!("{prefix}{req} -> {}", final_path.display()));
     }
 
     // Expose sibling bundled roots to the real preprocessor/CLI resolver so a
@@ -3470,6 +3459,19 @@ mod recursive_library_discovery_tests {
         let path = root.join(relative);
         std::fs::create_dir_all(path.parent().expect("fixture parent")).unwrap();
         std::fs::write(path, contents).unwrap();
+    }
+
+    #[test]
+    fn draft_uses_reachable_headers_and_translation_units_without_shadow_providers() {
+        let root = fixture("wrapper");
+        write_fixture(&root, "src/Facade.h", "#include \"Helper.h\"\n");
+        write_fixture(&root, "src/Helper.h", "#include \"Facade.h\"\n#include <Device.h>\n");
+        write_fixture(&root, "src/Driver.cpp", "#include <Backend.h>\n");
+        write_fixture(&root, "src/Dormant.h", "#include <NotUsed.h>\n");
+        write_fixture(&root, "examples/Example.cpp", "#include <ExampleOnly.h>\n");
+        let headers = super::build_required_headers("#include <Facade.h>\n#include <Direct.h>\n", Some(&root));
+        assert_eq!(headers, ["Backend.h", "Device.h", "Direct.h"]);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -12949,9 +12951,7 @@ async fn compile_sketch_impl(
 
     // --- Smart Library Filtering ---
     // 1. Parse code for includes
-    let required_headers = project_required_headers(&code);
-    let mut required_headers_sorted: Vec<String> = required_headers.into_iter().collect();
-    required_headers_sorted.sort();
+    let required_headers_sorted = build_required_headers(&code, candidate_library.as_deref());
 
     let safe_board = fqbn
         .split(':')
@@ -14177,9 +14177,7 @@ async fn upload_sketch_impl(
 
     // --- Smart Library Filtering ---
     // 1. Parse code for includes
-    let required_headers = project_required_headers(&code);
-    let mut required_headers_sorted: Vec<String> = required_headers.into_iter().collect();
-    required_headers_sorted.sort();
+    let required_headers_sorted = build_required_headers(&code, None);
 
     let safe_board = fqbn
         .split(':')

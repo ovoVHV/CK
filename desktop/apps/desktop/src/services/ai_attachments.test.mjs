@@ -2,7 +2,19 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 const root=path.dirname(fileURLToPath(import.meta.url)),temp=path.resolve(root,'../../node_modules/.cache/ck-ai-attachment-tests');fs.mkdirSync(temp,{recursive:true});const entry=path.join(temp,'entry.mjs'),output=path.join(temp,'runtime.mjs');
 fs.writeFileSync(entry,`export * from ${JSON.stringify(path.join(root,'ai_attachments.ts'))};export * from ${JSON.stringify(path.join(root,'ai_context.ts'))};export * from ${JSON.stringify(path.join(root,'ai_chat_store.ts'))};`);
 await build({entryPoints:[entry],outfile:output,platform:'node',format:'esm',bundle:true,packages:'external',logLevel:'silent'});
-const {importAiAttachment,readAiAttachment,validateAiAttachments,prepareAiConversation,estimateAiTokens,DEFAULT_AI_PREFERENCES,readAiChatHistory}=await import(pathToFileURL(output));
+const {pastedCodeFiles,importAiAttachment,readAiAttachment,validateAiAttachments,prepareAiConversation,estimateAiTokens,DEFAULT_AI_PREFERENCES,readAiChatHistory}=await import(pathToFileURL(output));
+test('one paste keeps the prompt separate, preserves complete UTF-8 pages and refuses partial imports', async()=>{
+ assert.deepEqual(pastedCodeFiles('a'.repeat(5999),1,0),[]);
+ assert.equal(pastedCodeFiles('a'.repeat(5999),2,1).length,1);
+ const source='中'.repeat(5999)+'🐱'+'x'.repeat(121998)+'\r\n// 最后一行';
+ const files=await Promise.all(pastedCodeFiles(source,8,2).map(importAiAttachment));
+ assert.equal(files.length,2);
+ let restored='';
+ for(const f of files){let offset=0;do{const page=readAiAttachment(files,f.id,offset);assert(page.text.isWellFormed());restored+=page.text;offset=page.nextOffset;}while(offset!==null);}
+ assert.equal(restored,source);
+ assert.throws(()=>pastedCodeFiles(source,8,1),/未添加/);
+ assert.throws(()=>pastedCodeFiles('x'.repeat(512001),0,4),/未添加/);
+});
 test('UTF-8 source imports and paginates without truncating material or treating file data as instructions',async()=>{
  const text='GPIO13 中文\n'+'x'.repeat(13000),f=await importAiAttachment(new File([text],'驱动.cpp'));
  assert.equal(f.name,'驱动.cpp');assert.equal(f.content,text);let result='',offset=0;do{const page=readAiAttachment([f],f.id,offset);result+=page.text;offset=page.nextOffset;}while(offset!==null);assert.equal(result,text);
