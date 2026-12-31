@@ -142,8 +142,10 @@ export class BuildSession {
     const expanded=(esp32?c.features.esp32Properties!==false&&!c.esp32PropertiesReference:c.features.avrProperties!==false&&!c.avrPropertiesReference)?(esp32?esp32Properties(c):avrProperties(c)):{hit:false,reason:'reference-or-feature-disabled'};
     if(expanded.hit)p=expanded.properties;else{const r=run([...baseArgs(c),'--show-properties=expanded','--json',c.sketchDir],{cwd:c.sysroot});const info=JSON.parse(r.stdout);if(info.compiler_out||info.builder_result.used_libraries?.length)throw Error('Property bootstrap performed discovery');p=properties(info);}
     receipt.propertyExpansion={native:expanded.hit,reason:expanded.reason,coreVersion:path.basename(p['runtime.platform.path'])};receipt.phases.propertiesMs=performance.now()-t;
-    const prepAt=performance.now();bootResult=prepare(c,p,{before,prior:sameAssets&&sameContext&&!members.other.length&&!state?.official?state?.bootResult:null});receipt.phases.prepareMs=performance.now()-prepAt;
-    if(bootResult)receipt.bootloaderPreparation={reused:bootResult.reused,sha256:bootResult.sha256};
+    let prepareBoot;
+    const deferBoot=esp32&&c.features.coldScheduling!==false&&(c.jobs??8)>=4&&!c.nativeImageReference&&!c.coldPipelineReference
+     ?work=>{prepareBoot=async()=>{bootResult=await work();};}:undefined;
+    const prepAt=performance.now();bootResult=prepare(c,p,{before,deferBoot,prior:sameAssets&&sameContext&&!members.other.length&&!state?.official?state?.bootResult:null});receipt.phases.prepareMs=performance.now()-prepAt;
     const indexAt=performance.now(),index=buildIndex([{dir:path.join(p['runtime.platform.path'],'libraries'),location:'platform'},{dir:c.userLibraries,location:'user'},...(c.collections??[]).map(dir=>({dir,location:'user'})),...(c.explicitLibraries??[]).map(dir=>({dir,location:'unmanaged',single:true}))]);if(index.diagnostics.length)throw new NeedsOfficial('Index diagnostics');receipt.phases.indexMs=performance.now()-indexAt;
     const rediscover=state&&sameAssets&&sameContext&&state.memberNames===names&&!sameMembers;
     const replayPlan=rediscover&&frontendReplay&&!c.discoveryCompileReference&&!c.pchDiagnostics&&c.features.coldScheduling!==false
@@ -155,7 +157,7 @@ export class BuildSession {
     }
     const deferCore=!!restart?.defer||coreTransition||(canDeferCore&&sameContext&&sameAssets&&state.memberNames===names);
     receipt.deferredCoreAdmission=deferCore;
-    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{deferCore,unchangedUnits,verifiedProbes,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
+    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{prepareBoot,deferCore,unchangedUnits,verifiedProbes,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
      provisionalIncludes=discovered.includes.join('\0');compilationDatabase(c,p,discovered,members);front=frontendObject(p,discovered.selected);buildPlan();coldFrontend(discovered);
      const sketch=plan.rules.find(r=>r.kind==='compile'&&r.inputs[0]===path.join(plan.build,'sketch/sketch.ino.cpp'));
      // PCH-dependent recipes keep the ordinary PCH-before-Sketch scheduler.
@@ -179,7 +181,9 @@ export class BuildSession {
       (argv,cwd)=>pool.run(overlapWarmup?2:0,()=>asyncRun(argv,cwd)));
      await sketchJob;
      if(!overlapWarmup)await earlyHot?.pending;
-    }});receipt.phases.discoveryMs=performance.now()-dt;receipt.coldDiscovery=d.timings;receipt.libraryPch=d.libraryPch??[];write(path.join(c.evidence,label+'.discovery.json'),d);write(path.join(c.evidence,label+'.index.json'),index);if(provisionalIncludes!==null&&provisionalIncludes!==d.includes.join('\0')){
+    }});receipt.phases.discoveryMs=performance.now()-dt;
+    if(bootResult)receipt.bootloaderPreparation={reused:bootResult.reused,sha256:bootResult.sha256,parallelMs:bootResult.reused?undefined:bootResult.parallelMs};
+    receipt.coldDiscovery=d.timings;receipt.libraryPch=d.libraryPch??[];write(path.join(c.evidence,label+'.discovery.json'),d);write(path.join(c.evidence,label+'.index.json'),index);if(provisionalIncludes!==null&&provisionalIncludes!==d.includes.join('\0')){
     if(earlyHot){
      await earlyHot.pending;
      receipt.discardedSessionPch=earlyHot.stats.started;
@@ -190,6 +194,7 @@ export class BuildSession {
    if(!plan)buildPlan();
   }
   const qualifiedPlan=plan;
+  if(plan.rules.some(r=>r.kind==='link'&&r.compactMap))receipt.compactLinkMap=true;
   // Diagnostic-only request: do not inject -H into Arduino's discovery probes.
   // Keep the actual command and the diagnostic context in session identity.
   if(c.pchDiagnostics){plan=structuredClone(plan);const sketch=plan.rules.find(r=>r.kind==='compile'&&r.inputs[0]===path.join(plan.build,'sketch/sketch.ino.cpp'));if(!sketch.argv.includes('-H'))sketch.argv.push('-H');receipt.pchDiagnostics=true;}

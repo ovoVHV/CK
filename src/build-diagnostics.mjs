@@ -27,6 +27,8 @@ export function formatBuildDiagnostics(r) {
  if(r.noOpFastPath?.hit && Number.isFinite(r.phases?.noOpOutputValidationMs))lines.push(`[Timing] V9 相同源码：构建目录与产物复核=${seconds('noOpOutputValidationMs')}`);
  lines.push(`[Timing] V9 资产校验：前=${seconds('inputValidationMs')}，后=${seconds('postValidationMs')}；发现及并行编译=${seconds('discoveryMs')}；官方前端=${seconds('officialFrontendMs')}`);
  lines.push(`[Timing] V9 原型=${seconds('prototypeMs')}；任务执行（含收据观察）=${seconds('executeMs')}；收据观察=${seconds('ruleObservationMs')}`);
+ if(r.compactLinkMap&&r.counts?.Linker>0)lines.push('[V9] 链接报告：保留内存布局，省略已丢弃节区和符号交叉引用。');
+ if(Number.isFinite(r.bootloaderPreparation?.parallelMs))lines.push('[Timing] V9 启动镜像并行生成='+(r.bootloaderPreparation.parallelMs/1000).toFixed(3)+'s（已计入发现阶段）');
  const probes=r.coldDiscovery?.parallelProbes;
  if(probes?.started)lines.push('[V9] 并行依赖探测：启动 '+probes.started+'，按实际依赖顺序采用 '+probes.consumed+'，丢弃 '+probes.discarded+'。');
  if(r.coldDiscovery)lines.push('[Timing] V9 库选择完成='+((r.coldDiscovery.selectionReadyMs??0)/1000).toFixed(3)+'s（从发现开始计时，已包含库编译；与 Core 编译重叠）');

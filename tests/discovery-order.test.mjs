@@ -141,6 +141,33 @@ test('a request uses the same captured bytes and units for discovery and the com
  assert.notEqual(sketchSnapshot(sketchDir).identity,project.members.identity);
 });
 
+test('discovery drains the boot image writer before fallback and reports its own failure',async t=>{
+ const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'ck-boot-queue-'));
+ t.after(()=>fs.rmSync(workspace,{recursive:true,force:true}));
+ const sketchDir=path.join(workspace,'source/sketch');
+ fs.mkdirSync(sketchDir,{recursive:true});
+ fs.writeFileSync(path.join(sketchDir,'sketch.ino'),'void setup(){}\nvoid loop(){}\n');
+ const c={workspace,sketchDir,sysroot:workspace,jobs:4,discoveryCompileReference:true};
+ const p={'build.arch':'esp32','build.core.path':workspace,'build.variant.path':workspace,
+  'compiler.cpp.flags':'-Os','recipe.cpp.o.pattern':'fake -Os {includes} "{source_file}" -o "{object_file}" {unsupported}'};
+ const began=Promise.withResolvers(),finish=Promise.withResolvers();
+ let completed=false;
+ const waiting=discover(c,p,{libraries:[]},{prepareBoot:async()=>{
+  began.resolve();
+  await finish.promise;
+  fs.writeFileSync(path.join(workspace,'converted.bin'),'ready');
+ }}).finally(()=>{completed=true;});
+ const rejected=assert.rejects(waiting,/Unresolved recipe/);
+ await began.promise;
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(completed,false);
+ finish.resolve();
+ await rejected;
+ assert.equal(fs.readFileSync(path.join(workspace,'converted.bin'),'utf8'),'ready');
+ const unchangedUnits=new Set([path.join(workspace,'build/sketch/sketch.ino.cpp')]);
+ await assert.rejects(discover(c,p,{libraries:[]},{unchangedUnits,prepareBoot:async()=>{throw Error('conversion failed');}}),/conversion failed/);
+});
+
 test('discovery bounds the prefix at the first potential missing library without changing order',t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ck-order-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

@@ -35,7 +35,7 @@ export function properties(front){return Object.fromEntries(front.builder_result
 // A missing list is an empty selection; malformed present lists remain errors.
 export function officialLibraries(front){const selected=front.builder_result.used_libraries??[];if(!Array.isArray(selected))throw Error('Invalid official used_libraries list');return selected;}
 export function initialSketch(c,snapshot=sketchSnapshot(c.sketchDir),sourceText){const code=sourceText??fs.readFileSync(source(c),'utf8').replace(/^\uFEFF/,'').replaceAll('\r\n','\n');if(snapshot.other.length)throw new NeedsOfficial('Additional sketch inputs require official discovery');mirrorMembers(c,snapshot);const raw=(/^\s*#\s*include\s*[<"]Arduino\.h[>"]/m.test(code)?'':'#include <Arduino.h>\n')+'#line 1 '+JSON.stringify(source(c))+'\n'+code+'\n';const file=path.join(c.workspace,'build/sketch/sketch.ino.cpp');writeChanged(file,raw);return file;}
-export function prepare(c,p,{before,prior}={}){
+export function prepare(c,p,{before,prior,deferBoot}={}){
  let bootResult=null;
  const unsupported=reason=>{throw Object.assign(Error(reason),{code:'NOT_QUALIFIED',fallbackSafe:true});};
  const q=propertyScope(p);if(!q.qualified)unsupported(q.reason);const build=path.join(c.workspace,'build'),platform=p['runtime.platform.path'],variant=p['build.variant.path'],sdk=p['compiler.sdk.path'];
@@ -57,6 +57,15 @@ export function prepare(c,p,{before,prior}={}){
   const argv=recipe({boot:'"'+match[1]+'" '+match[2]},'boot'),key=bootIdentity(argv,c,output,before);
   if(key&&prior?.key===key&&sha(prior.bytes)===prior.sha256){
    writeChanged(output,prior.bytes);bootResult={...prior,reused:true};
+  }else if(key&&deferBoot){
+   // The qualified ELF conversion has no compiler inputs or outputs in
+   // common. Run it within the discovery budget, before any image consumer.
+   deferBoot(async()=>{
+    const task=await asyncRun(argv,c.sysroot);
+    if(task.code!==0)throw Error('Bootloader conversion failed: '+task.stderr);
+    const bytes=fs.readFileSync(output);
+    return {key,bytes,sha256:sha(bytes),reused:false,parallelMs:task.elapsedMs};
+   });
   }else{
    run(argv,{cwd:c.sysroot});
    if(key){const bytes=fs.readFileSync(output);bootResult={key,bytes,sha256:sha(bytes),reused:false};}
@@ -75,7 +84,7 @@ function compileEntry(c,p,file,base,out,dirs){
 }
 function preprocArgs(p,file,dirs){const row={...p,'recipe.preproc':p['recipe.cpp.o.pattern'].replace(p['compiler.cpp.flags'],p['compiler.cpp.flags']+' -w -x c++ -E -CC')};return recipe(row,'recipe.preproc',{includes:includeArgs(dirs),source_file:file,object_file:'nul'}).filter(a=>a!=='-MMD');}
 function searchDirectories(args,cwd){const expanded=responses(args.slice(1),cwd).expanded;const dirs=[];let prefix='';for(let i=0;i<expanded.length;i++){const a=expanded[i];if(a==='-iprefix')prefix=expanded[++i];else if(['-I','-isystem','-iquote','-idirafter'].includes(a))dirs.push(expanded[++i]);else if(['-iwithprefix','-iwithprefixbefore'].includes(a))dirs.push(path.join(prefix,expanded[++i]));else if(a.startsWith('-I'))dirs.push(a.slice(2));}return dirs;}
-export async function discover(c,p,index,{onSketchReady,deferCore=false,unchangedUnits=null,verifiedProbes=null,compileChanged=false,sketchPrefix=null,project=null}={}){const limit=c.jobs??8,workers=p['build.arch'].toLowerCase()==='esp32'&&c.features?.coldScheduling!==false?Math.min(limit,os.availableParallelism()):limit,started=performance.now(),snapshot=project?.members??sketchSnapshot(c.sketchDir),selected=[],includes=[p['build.core.path'],p['build.variant.path']],queue=[{file:initialSketch(c,snapshot,project?.source),extra:null},...snapshot.units.map(name=>({file:path.join(c.workspace,'build/sketch',name),extra:null,projectUnit:true}))],seen=new Set(queue.map(x=>x.file)),probes=[],decisions=[],compiledObjects=new Map(),pool=new DiscoveryPool(workers);let pos=0,sketchPreprocess=null;const captureFile=path.join(c.workspace,'graph','frontend','discovery-sketch.cpp');fs.mkdirSync(path.dirname(captureFile),{recursive:true});
+export async function discover(c,p,index,{onSketchReady,prepareBoot,deferCore=false,unchangedUnits=null,verifiedProbes=null,compileChanged=false,sketchPrefix=null,project=null}={}){const limit=c.jobs??8,workers=p['build.arch'].toLowerCase()==='esp32'&&c.features?.coldScheduling!==false?Math.min(limit,os.availableParallelism()):limit,started=performance.now(),snapshot=project?.members??sketchSnapshot(c.sketchDir),selected=[],includes=[p['build.core.path'],p['build.variant.path']],queue=[{file:initialSketch(c,snapshot,project?.source),extra:null},...snapshot.units.map(name=>({file:path.join(c.workspace,'build/sketch',name),extra:null,projectUnit:true}))],seen=new Set(queue.map(x=>x.file)),probes=[],decisions=[],compiledObjects=new Map(),pool=new DiscoveryPool(workers);let pos=0,sketchPreprocess=null;const captureFile=path.join(c.workspace,'graph','frontend','discovery-sketch.cpp');fs.mkdirSync(path.dirname(captureFile),{recursive:true});
  const result={selected,includes,probes,decisions,indexSha256:index.sha256,timings:{workers}};
  // A search path change requires fresh probing of all later units.
  let skip=unchangedUnits?.has(queue[0].file)&&c.discoveryCompileReference===true?unchangedUnits:null;
@@ -127,6 +136,7 @@ export async function discover(c,p,index,{onSketchReady,deferCore=false,unchange
  }
  let failure;
  try{
+ if(prepareBoot)coreJobs.push(pool.run(0,prepareBoot).then(()=>null,error=>error));
  function select(choice,header){
   decisions.push(choice);if(!choice.qualified)throw Object.assign(new NeedsOfficial(choice.reason+': '+header),{decisions,probes});const lib=choice.winner;if(selected.some(x=>x.install_dir===lib.install_dir))throw new NeedsOfficial('selected candidate still missing header');
    if(lib.manifestSha256 && fs.statSync(path.join(lib.install_dir,'arch'),{throwIfNoEntry:false})?.isDirectory())throw new NeedsOfficial(lib.name+': obsolete arch/ layout');

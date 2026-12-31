@@ -1,6 +1,7 @@
 // Windows-native ESP32 graph adapter. Input is an official CLI frontend result;
 // compilation, archive, link and image actions are executed by Ninja.
 import fs from 'node:fs';
+import {compactLinkMap} from './link-map.mjs';
 import {linkExecution,buildFileExecution} from './link-paths.mjs';
 import {archiveMembers,libraryLinkage} from './library-linkage.mjs';
 import {parseFqbn,platformVersionSupported,platformRecipeHash} from '../targets.mjs';
@@ -252,7 +253,14 @@ export function createPlan(config, frontend) {
   const link = recipe('recipe.c.combine.pattern', { object_files: directObjects.map(file => '"' + file + '"').join(' '), archive_file_path: archive, archive_file:'core/core.a' });
   const linkResponses = responses(link.slice(1), cwd), expanded = linkResponses.expanded;
   const dirs = expanded.filter(x => x.startsWith('-L')).map(x => path.resolve(cwd, x.slice(2)));
+  // The SDK repeats archives inside its link group. Resolve each name once
+  // per plan, preserving every occurrence in the command and proof inputs.
+  const resolved=new Map();
   function resolveLink(name) {
+    if(!resolved.has(name))resolved.set(name,findLinkInput(name));
+    return resolved.get(name);
+  }
+  function findLinkInput(name) {
     const found = [cwd, ...dirs].map(dir => path.resolve(dir, name)).find(file => fs.existsSync(file));
     if (found) return found;
     const result = spawnSync(link[0], [...expanded.filter(x=>x.startsWith('-mmcu=')||x.startsWith('-march=')||x.startsWith('-mabi=')), '-print-file-name=' + name], { cwd, windowsHide: true, stdio: nonInteractiveStdio() });
@@ -272,7 +280,9 @@ export function createPlan(config, frontend) {
     if (value === '-T') linkInputs.push(resolveLink(expanded[++i]));
     else if (value.startsWith('-T')) linkInputs.push(resolveLink(value.slice(2)));
   }
-  rules.push({ name: 'link', kind: 'link', ...linkExecution(link,cwd,build,{expanded,resolveScript:resolveLink}), output: within(build, output(link)), inputs: linkInputs });
+  const compact=binaryFlags.length?null:compactLinkMap(config,props,link,expanded,build);
+  rules.push({ name: 'link', kind: 'link', compactMap:!!compact,
+    ...linkExecution(compact?.argv??link,cwd,build,{expanded:compact?.expanded??expanded,resolveScript:resolveLink}), output: within(build, output(link)), inputs: linkInputs });
   const sizeOutput=path.join(build,'ck-size-check.json');
   const sizePolicy={flashRegex:props['recipe.size.regex'],ramRegex:props['recipe.size.regex.data'],
     flashLimit:Number(props['upload.maximum_size']),ramLimit:Number(props['upload.maximum_data_size'])};
