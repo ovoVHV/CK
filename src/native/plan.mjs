@@ -53,13 +53,13 @@ export function executable(file) {
 export function properties(lines) {
   return Object.fromEntries(lines.map(line => { const i = line.indexOf('='); return [line.slice(0, i), line.slice(i + 1)]; }));
 }
-export function responses(argv, cwd, seen = new Set()) {
+export function responses(argv, cwd, seen = new Set(), readText = file=>fs.readFileSync(file,'utf8')) {
   const files = [], expanded = [];
   for (const arg of argv) {
     if (!arg.startsWith('@')) { expanded.push(arg); continue; }
     const file = path.resolve(cwd, arg.slice(1));
     if (seen.has(file)) throw new Error('Response-file cycle: ' + file);
-    const next = responses(tokens(fs.readFileSync(file, 'utf8')), cwd, new Set([...seen, file]));
+    const next = responses(tokens(readText(file)), cwd, new Set([...seen, file]),readText);
     files.push(file, ...next.files); expanded.push(...next.expanded);
   }
   return { files: [...new Set(files)], expanded };

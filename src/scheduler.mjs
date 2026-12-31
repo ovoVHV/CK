@@ -4,14 +4,13 @@ import {checkedBuildPath} from './paths.mjs';
 import fs from 'node:fs';import path from 'node:path';
 import {constants as zlib,zstdCompressSync,zstdDecompressSync} from 'node:zlib';
 import {sha} from './resolver.mjs';import {asyncRun} from './discovery.mjs';
-import {emitGraph,responses,writeChanged} from './native/plan.mjs';
-import {readNativeDependencies} from './native/depfile.mjs';
+import {emitGraph,writeChanged} from './native/plan.mjs';
+import {commandKey,observeRules} from './native/rule-observation.mjs';
+export {commandKey};
 import {acceptsDiscoveryCompile} from './native/discovery-compile-proof.mjs';
 import {executeBatch,supportsDirectRule} from './direct-executor.mjs';
 export const proof=f=>{const b=fs.readFileSync(f);return {file:f,bytes:b.length,sha256:sha(b)};};
-export function commandKey(r){return sha(JSON.stringify([r.kind,r.directory,r.argv,responses(r.argv.slice(1),r.directory).expanded,r.nativeElfImage??null,r.nativeMergeBin??null,r.windowsVerbatimArguments??false,r.sizePolicy??null]));}
-function memoProof(stats){const memo=new Map();return f=>{if(!memo.has(f)){try{const p=proof(f);if(stats){stats.reads++;stats.bytes+=p.bytes;}memo.set(f,p);}catch{memo.set(f,null);}}return memo.get(f);};}
-function dependencies(r){return [...new Set([...r.inputs,...responses(r.argv.slice(1),r.directory).files,...(r.depfile&&fs.existsSync(r.depfile)?readNativeDependencies(r.depfile,r.directory,r.output).map(f=>path.resolve(r.directory,f)):[])])];}
+function memoProof(){const memo=new Map();return f=>{if(!memo.has(f)){try{memo.set(f,proof(f));}catch{memo.set(f,null);}}return memo.get(f);};}
 function remove(c,file){const base=path.resolve(c.workspace,'build'),f=path.resolve(file),rel=path.relative(base,f);if(!rel||rel.startsWith('..')||path.isAbsolute(rel))throw Error('Outside F isolated build');checkedBuildPath(c,f);if(fs.existsSync(f))fs.unlinkSync(f);}
 const stages=[['pch'],['compile'],['archive'],['link'],['image','metadata']];
 const executeDecision={pch:'Compile',compile:'Compile',archive:'Rebuild',link:'Link',image:'Generate',metadata:'Generate'};
@@ -31,7 +30,7 @@ export class NativeScheduler {
  #history=new Map();#retained=new Map();#historyOrder=[];#historyBytes=0;#capacity;
  constructor({historyBytes=128*1024*1024}={}){this.#capacity=historyBytes;}
  reset(){this.#history.clear();this.#retained.clear();this.#historyOrder=[];this.#historyBytes=0;}
- async execute(c,plan,identity,{restore=true,optimize=false,produced=new Map()}={}){
+ async execute(c,plan,identity,{restore=true,produced=new Map()}={}){
   const decisions=[],steps=[],timings=[],batchTimings=[],runs=[],pending=[];let invocations=0;
   const historyKey=key=>sha(JSON.stringify([identity.context,identity.assets,identity.namespace,key]));
   const retentionKey=key=>sha(JSON.stringify([identity.context,identity.fixedAssets,identity.namespace,key]));
@@ -76,13 +75,13 @@ export class NativeScheduler {
   // Prepare receipts only. The caller commits them after final source/asset
   // checks and artifact observation. Failed requests cannot publish authority.
   reportActivity(c,'收据验证：正在核对实际任务输出和依赖内容');
-  const t=performance.now(),observation={optimize,reads:0,bytes:0},get=memoProof(observation),snapshots=new Map();
-  function countedBytes(f){const b=fs.readFileSync(f);observation.reads++;observation.bytes+=b.length;return b;} function countedProof(f){const bytes=countedBytes(f);return {file:f,bytes:bytes.length,sha256:sha(bytes)};}
-  const keepBytes=new Set(plan.rules.flatMap(r=>[r.output,...(r.depfile?[r.depfile]:[])]));
-  function snapshot(f){if(!snapshots.has(f)){const bytes=countedBytes(f);snapshots.set(f,{bytes:keepBytes.has(f)?bytes:undefined,proof:{file:f,bytes:bytes.length,sha256:sha(bytes)}});}return snapshots.get(f);}
-  for(const r of plan.rules){const inputs=dependencies(r).map(f=>{const x=optimize?snapshot(f).proof:get(f);if(!x)throw Error('Missing input '+f);return x;}),p=optimize?snapshot(r.output).proof:countedProof(r.output),dep=r.depfile?(optimize?snapshot(r.depfile).proof:countedProof(r.depfile)):null,bytes=optimize?snapshot(r.output).bytes:countedBytes(r.output),depBytes=r.depfile?(optimize?snapshot(r.depfile).bytes:countedBytes(r.depfile)):null;
-   const key=commandKey(r),history=historyKey(key);
-   pending.push({output:r.output,kind:r.kind,key,historyKey:history,retentionKey:retentionKey(key),coreKey:coreScope(r),proof:p,inputs,dependencyMetadata:dep,bytes,depBytes,version:sha(JSON.stringify([history,inputs,dep,p.sha256]))});}
+  const t=performance.now(),observation={optimize:false,singleRead:true,reads:0,bytes:0};
+  const records=observeRules(plan,observation);
+  for(const [i,r] of plan.rules.entries()){
+   const record=records[i],{key,inputs,dependencyMetadata,proof}=record,history=historyKey(key);
+   pending.push({...record,output:r.output,kind:r.kind,historyKey:history,retentionKey:retentionKey(key),
+    coreKey:coreScope(r),version:sha(JSON.stringify([history,inputs,dependencyMetadata,proof.sha256]))});
+  }
   let committed=false;return {decisions,steps,timings,batchTimings,runs,invocations,observation,bytesFor:file=>pending.find(x=>x.output===file)?.bytes,observationMs:performance.now()-t,records:pending.map(({bytes,depBytes,...x})=>x),commit:()=>{if(committed)throw Error('Duplicate commit');for(const x of pending){const {bytes,depBytes,...proofOnly}=x;this.#retained.set(x.output,proofOnly);if(restore){const rows=this.#history.get(x.historyKey)??[];if(!rows.some(r=>r.version===x.version)){const stored=packHistory(x);rows.push(stored);this.#historyOrder.push(stored);this.#historyBytes+=stored.bytes.length+(depBytes?.length??0);}this.#history.set(x.historyKey,rows);}}
    // Cache capacity affects performance only. Eviction removes authority and
    // causes normal execution on a miss; it never substitutes weaker identity.

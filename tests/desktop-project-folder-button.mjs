@@ -68,7 +68,7 @@ async function build(p,mode,label,n,prior){
     assert.equal(sha,artifact.sha256);assert(data.includes(markers[mode])&&!data.includes(markers[other]),'compiled mode marker');
     for(const rev of [101,202,303])assert.equal(data.includes('CK_HEADER_'+rev),rev===n,'compiled header '+rev);
     const core=r.propertyExpansion?.coreVersion || prior?.core;
-    const run={...report.current,core,fqbn:r.fqbn,header:n,buttonMs:Math.round(end-start),ipcRunId:row.args.runId,requestId:r.requestId,receipt:path.join(result.path,'native-graph-host-receipt.json'),sourceSha256:r.sourceSha256,artifact:artifact.name,sha256:sha,counts:r.counts,noOp:r.noOpFastPath?.hit===true,compiled:r.steps?.filter(s=>s.kind==='COMPILE').map(s=>s.output)??[]};
+    const run={...report.current,core,fqbn:r.fqbn,header:n,buttonMs:Math.round(end-start),ipcRunId:row.args.runId,requestId:r.requestId,receipt:path.join(result.path,'native-graph-host-receipt.json'),sourceSha256:r.sourceSha256,artifact:artifact.name,sha256:sha,counts:r.counts,noOp:r.noOpFastPath?.hit===true,compiled:[...(r.steps??[]).filter(s=>s.kind==='COMPILE'),...(r.taskDecisions??[]).filter(s=>s.task==='compile'&&s.decision==='UseDiscoveryObject')].map(s=>s.output)};
     assert(core,'actual Core version missing');
     if(label==='same'){
         assert(run.noOp);for(const key of ['DiscoveryGCC','PrototypeGCC','CompileGCC','Linker','ImageGenerator'])assert.equal(run.counts[key],0,key);assert.equal(sha,prior.sha256);

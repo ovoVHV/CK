@@ -82,11 +82,11 @@ export function sourceContract(code) {
   return sha(directives.join('\n'));
 }
 export function literalSketchIncludes(code){sourceContract(code);const {commentsMasked}=contractText(code);return [...commentsMasked.matchAll(/^\s*#\s*include\s*[<"]([^>"\r\n]+)[>"]/gm)].map(m=>m[1]);}
-export function generateSketch(config, plan, preprocessing=null) {
+export function generateSketch(config, plan, preprocessing=null, project=null) {
   const sketch = path.resolve(config.sketchDir, path.basename(config.sketchDir) + '.ino');
-  const code = fs.readFileSync(sketch, 'utf8').replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
+  const code = project?.source ?? fs.readFileSync(sketch, 'utf8').replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
   sourceContract(code);
-  if (sketchSnapshot(config.sketchDir).other.length) throw new NeedsOfficialFrontend('Unsupported sketch inputs');
+  if ((project?.members ?? sketchSnapshot(config.sketchDir)).other.length) throw new NeedsOfficialFrontend('Unsupported sketch inputs');
   const entry = plan.db.find(row => path.basename(row.file) === path.basename(sketch) + '.cpp');
   if (!entry) throw new NeedsOfficialFrontend('Missing sketch compilation unit');
   const generated = entry.file, scratch = path.join(plan.graph, 'frontend');

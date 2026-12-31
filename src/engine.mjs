@@ -9,6 +9,7 @@ import {avrProperties} from './avr-properties.mjs';
 import {esp32Properties} from './esp32-properties.mjs';
 import {isResourceExhaustion,attachFallbackAttempt} from './build-failures.mjs';
 import {observeNoOpTree,proveNoOp} from './noop.mjs';
+import {unchangedProjectUnits,sketchDiscovery} from './native/project-rediscovery.mjs';
 import {sketchSnapshot,mirrorMembers} from './sketch-files.mjs';
 import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';import {randomUUID} from 'node:crypto';
 import {read,write,sha,buildIndex} from './resolver.mjs';
@@ -64,6 +65,9 @@ export class BuildSession {
  receipt.executionJobs=c.jobs??8;activity('资产校验：开始完整输入内容验证');
  let state=this.#state,p,d,front,plan,template,bootResult=null,fullFrontend=false,frontendReady=false,provisionalIncludes=null;
  const sameContext=state?.context===context(c),members=sketchSnapshot(c.sketchDir),names=JSON.stringify(members.names);
+ // One immutable request snapshot feeds all native frontend stages. Before
+ // committing the build, unchanged() still reads the whole project again.
+ const project={source,members};
  const sameMembers=state?.memberIdentity===members.identity&&!members.other.length;
  const baseRoots=roots({...c,explicitLibraries:[]});
  const inputs=[...new Set([...baseRoots,...(c.explicitLibraries??[])])];
@@ -80,7 +84,7 @@ export class BuildSession {
  const buildPlan=()=>{const gt=performance.now();try{if(!propertiesCovered(p,before.roots))throw Error('Expanded tool/platform paths outside complete asset proof');plan=createPlan({...c,objectCache:false,pipeCompilation:false,discoveryHistory:false},front);}catch(e){e.code='NOT_QUALIFIED';e.fallbackSafe=true;throw e;}receipt.phases.graphMs=performance.now()-gt;};
  const coldFrontend=discovered=>{
   activity('原型处理：正在运行 Sketch 前端');
-  receipt.derivedRepairs=restoreDerived(c,plan);const ft=performance.now(),g=generateSketch(c,plan,discovered.sketchPreprocess);discovered.sketchPreprocess=null;
+  receipt.derivedRepairs=restoreDerived(c,plan);const ft=performance.now(),g=generateSketch(c,plan,discovered.sketchPreprocess,project);discovered.sketchPreprocess=null;
   receipt.frontend={replayed:false,reason:'real-frontend-required'};receipt.prototypePreprocessReused=g.preprocessReused;receipt.generatedWritten=writeChanged(g.generated,g.code);
   template=captureTemplate(source,g.code,g.preprocessedText);receipt.phases.prototypeMs=performance.now()-ft;frontendReady=true;
  };
@@ -132,14 +136,16 @@ export class BuildSession {
     const expanded=(esp32?c.features.esp32Properties!==false&&!c.esp32PropertiesReference:c.features.avrProperties!==false&&!c.avrPropertiesReference)?(esp32?esp32Properties(c):avrProperties(c)):{hit:false,reason:'reference-or-feature-disabled'};
     if(expanded.hit)p=expanded.properties;else{const r=run([...baseArgs(c),'--show-properties=expanded','--json',c.sketchDir],{cwd:c.sysroot});const info=JSON.parse(r.stdout);if(info.compiler_out||info.builder_result.used_libraries?.length)throw Error('Property bootstrap performed discovery');p=properties(info);}
     receipt.propertyExpansion={native:expanded.hit,reason:expanded.reason,coreVersion:path.basename(p['runtime.platform.path'])};receipt.phases.propertiesMs=performance.now()-t;
-    const prepAt=performance.now();bootResult=prepare(c,p,{before,prior:sameAssets&&sameContext&&sameMembers&&!state?.official?state?.bootResult:null});receipt.phases.prepareMs=performance.now()-prepAt;
+    const prepAt=performance.now();bootResult=prepare(c,p,{before,prior:sameAssets&&sameContext&&!members.other.length&&!state?.official?state?.bootResult:null});receipt.phases.prepareMs=performance.now()-prepAt;
     if(bootResult)receipt.bootloaderPreparation={reused:bootResult.reused,sha256:bootResult.sha256};
     const indexAt=performance.now(),index=buildIndex([{dir:path.join(p['runtime.platform.path'],'libraries'),location:'platform'},{dir:c.userLibraries,location:'user'},...(c.collections??[]).map(dir=>({dir,location:'user'})),...(c.explicitLibraries??[]).map(dir=>({dir,location:'unmanaged',single:true}))]);if(index.diagnostics.length)throw new NeedsOfficial('Index diagnostics');receipt.phases.indexMs=performance.now()-indexAt;
     const rediscover=state&&sameAssets&&sameContext&&state.memberNames===names&&!sameMembers;
+    const unchangedUnits=rediscover&&frontendReplay&&!c.discoveryCompileReference&&!c.pchDiagnostics&&c.features.coldScheduling!==false
+     ?unchangedProjectUnits(state,members,source,index):null;
     const deferCore=coreTransition||(canDeferCore&&sameContext&&sameAssets&&state.memberNames===names);
     receipt.deferredCoreAdmission=deferCore;
-    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{deferCore,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
-     provisionalIncludes=discovered.includes.join('\0');compilationDatabase(c,p,discovered);front=frontendObject(p,discovered.selected);buildPlan();coldFrontend(discovered);
+    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{deferCore,unchangedUnits,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
+     provisionalIncludes=discovered.includes.join('\0');compilationDatabase(c,p,discovered,members);front=frontendObject(p,discovered.selected);buildPlan();coldFrontend(discovered);
      const sketch=plan.rules.find(r=>r.kind==='compile'&&r.inputs[0]===path.join(plan.build,'sketch/sketch.ino.cpp'));
      // PCH-dependent recipes keep the ordinary PCH-before-Sketch scheduler.
      if(sketch.inputs.length!==1||plan.rules.some(r=>r.kind==='pch'))return;
@@ -153,7 +159,7 @@ export class BuildSession {
       if(record){record.producer='sketch-pipeline';discovered.compiledObjects.set(sketch.output,record);}
       receipt.coldPipeline.compiled=1;
      });
-    }});receipt.phases.discoveryMs=performance.now()-dt;receipt.coldDiscovery=d.timings;receipt.libraryPch=d.libraryPch??[];write(path.join(c.evidence,label+'.discovery.json'),d);write(path.join(c.evidence,label+'.index.json'),index);if(provisionalIncludes!==null&&provisionalIncludes!==d.includes.join('\0')){plan=null;frontendReady=false;template=null;if(receipt.coldPipeline)receipt.coldPipeline.invalidatedByFinalDiscovery=true;}compilationDatabase(c,p,d);front=frontendObject(p,d.selected);receipt.discoveryMode='independent';
+    }});receipt.phases.discoveryMs=performance.now()-dt;receipt.coldDiscovery=d.timings;receipt.libraryPch=d.libraryPch??[];write(path.join(c.evidence,label+'.discovery.json'),d);write(path.join(c.evidence,label+'.index.json'),index);if(provisionalIncludes!==null&&provisionalIncludes!==d.includes.join('\0')){plan=null;frontendReady=false;template=null;if(receipt.coldPipeline)receipt.coldPipeline.invalidatedByFinalDiscovery=true;}compilationDatabase(c,p,d,members);front=frontendObject(p,d.selected);receipt.discoveryMode='independent';
    }
    if(!plan)buildPlan();
   }
@@ -162,14 +168,16 @@ export class BuildSession {
   // Keep the actual command and the diagnostic context in session identity.
   if(c.pchDiagnostics){plan=structuredClone(plan);const sketch=plan.rules.find(r=>r.kind==='compile'&&r.inputs[0]===path.join(plan.build,'sketch/sketch.ino.cpp'));if(!sketch.argv.includes('-H'))sketch.argv.push('-H');receipt.pchDiagnostics=true;}
   receipt.derivedRepairs=restoreDerived(c,plan);const ft=performance.now();let generated=path.join(plan.build,'sketch/sketch.ino.cpp');
-  if(!fullFrontend&&!frontendReady){activity('原型处理：检查可复用转换并生成 CPP');const replay=frontendReplay&&graphAllowed?replayTemplate(state.template,source):{hit:false,reason:'real-frontend-required'};receipt.frontend={replayed:replay.hit,reason:replay.reason};if(replay.hit){receipt.generatedWritten=writeChanged(generated,replay.code);template=replay.template??{...state.template,source,generated:replay.code,contract:bodyContract(source)};}else{const g=generateSketch(c,plan,graphAllowed?null:d.sketchPreprocess);if(d.sketchPreprocess)d.sketchPreprocess=null;receipt.prototypePreprocessReused=g.preprocessReused;receipt.generatedWritten=writeChanged(g.generated,g.code);template=captureTemplate(source,g.code,g.preprocessedText);}receipt.phases.prototypeMs=performance.now()-ft;}else if(fullFrontend)receipt.frontend={replayed:false,reason:'official-transform'};
+  if(!fullFrontend&&!frontendReady){activity('原型处理：检查可复用转换并生成 CPP');const reuseProject=receipt.coldDiscovery?.skippedProjectProbes>0&&
+    d.selected.length===state.d.selected.length&&d.selected.every((lib,i)=>lib.install_dir===state.d.selected[i].install_dir);
+   const replay=frontendReplay&&(graphAllowed||reuseProject)?replayTemplate(state.template,source):{hit:false,reason:'real-frontend-required'};receipt.frontend={replayed:replay.hit,reason:replay.reason};if(replay.hit){receipt.generatedWritten=writeChanged(generated,replay.code);template=replay.template??{...state.template,source,generated:replay.code,contract:bodyContract(source)};}else{const g=generateSketch(c,plan,graphAllowed?null:d.sketchPreprocess,project);if(d.sketchPreprocess)d.sketchPreprocess=null;receipt.prototypePreprocessReused=g.preprocessReused;receipt.generatedWritten=writeChanged(g.generated,g.code);template=captureTemplate(source,g.code,g.preprocessedText);}receipt.phases.prototypeMs=performance.now()-ft;}else if(fullFrontend)receipt.frontend={replayed:false,reason:'official-transform'};
   if(d.sketchPreprocess)d.sketchPreprocess=null;
   if(template)write(path.join(c.evidence,label+'.prototype-template.json'),template);if(!fullFrontend&&!receipt.frontend.replayed)fs.copyFileSync(path.join(plan.graph,'frontend/sketch_merged.cpp'),path.join(c.evidence,label+'.preprocessed.cpp'));
   writeChanged(path.join(plan.build,'file_opts'),'');
   if(graphAllowed&&state.auxiliary)for(const x of state.auxiliary)writeChanged(x.file,x.bytes);
   const fixedAssets=sha(JSON.stringify(before.rows.filter(r=>!r[0].toLowerCase().startsWith(path.resolve(c.userLibraries).toLowerCase()+path.sep))));
   activity('任务调度：验证依赖、对象和历史产物');
-  const execAt=performance.now(),scheduled=await this.#scheduler.execute(c,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,optimize:c.receiptOptimize===true,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
+  const execAt=performance.now(),scheduled=await this.#scheduler.execute(c,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
   if(receipt.libraryChange){
    const outputs=new Set(plan.rules.find(r=>r.name==='core-archive')?.inputs??[]);
    receipt.libraryChange.coreObjects=outputs.size;
@@ -206,7 +214,10 @@ export class BuildSession {
   if(bootResult&&receipt.artifacts.find(a=>a.name==='sketch.ino.bootloader.bin')?.sha256!==bootResult.sha256)throw Error('Bootloader differs from the verified conversion');
   activity('固件验证：输入及产物验证完成，准备宿主交付');
   scheduled.commit();
-  this.#state={context:context(c),coreKey,libraries,assetSha256:before.sha256,namespace:before.namespaceSha256,fixedAssets,source,directives,p,d,front,plan:qualifiedPlan,template,rules:ruleProof,auxiliary,bootResult};
+  const sketchTrace=graphAllowed||receipt.coldDiscovery?.skippedProjectProbes
+   ?state?.sketchTrace
+   :sketchDiscovery(d,generated,c.sysroot);
+  this.#state={context:context(c),sketchTrace,coreKey,libraries,assetSha256:before.sha256,namespace:before.namespaceSha256,fixedAssets,source,directives,p,d,front,plan:qualifiedPlan,template,rules:ruleProof,auxiliary,bootResult};
   receipt.success=true;receipt.wallMs=performance.now()-at;receipt.officialFrontendInvoked=fullFrontend;receipt.frontendMode=receipt.frontend.replayed?'session-prototype-replay':fullFrontend?'official':'compiler-and-ctags';receipt.compilerInvoked=receipt.steps.some(x=>x.kind==='COMPILE');receipt.ninjaInvocations=scheduled.invocations;receipt.sourceSha256=sha(source);receipt.fqbn=c.fqbn;
   const unusedSpeculative=!graphAllowed&&!fullFrontend?(d.speculativeCompiles??[]).filter(p=>!p.consumed&&Number.isInteger(p.pid)):[];
   const discoveryCompiles=!graphAllowed&&!fullFrontend?d.probes.filter(p=>p.kind==='compile').length+unusedSpeculative.length:0;
@@ -218,7 +229,7 @@ export class BuildSession {
    // Never retain probe logs, compiled objects or the previous output-tree
    // grant here. Restoration still runs the ordinary content-checking scheduler.
    this.#graphs.delete(graphKey);
-   this.#graphs.set(graphKey,{p,d:{selected:d.selected},front,plan:qualifiedPlan,template,auxiliary,bootResult});
+   this.#graphs.set(graphKey,{sketchTrace,p,d:{selected:d.selected},front,plan:qualifiedPlan,template,auxiliary,bootResult});
    if(this.#graphs.size>4)this.#graphs.delete(this.#graphs.keys().next().value);
   }
   write(path.join(c.evidence,label+'.receipt.json'),receipt);return receipt;
