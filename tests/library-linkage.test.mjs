@@ -55,9 +55,9 @@ for (const [env,fqbn,mcu] of [['CK_ARCHIVE_AVR_CONFIG','arduino:avr:uno','atmega
     put(path.join(flat,'utility','helper.cpp'),'int helper(){return 9;}\n');
     const code=n=>`#include <FullProbe.h>\n#include <MixedProbe.h>\n#include <PackedProbe.h>\n#include <FlatProbe.h>\nvolatile int result;\nvoid setup(){result=fullValue()+mixedValue()+vendor()+packedValue()+flatValue()+${n};}\nvoid loop(){}\n`;
     const controller=new BuildController(cfg); t.after(()=>controller.close());
-    async function build(label,n,forceOfficial=false) {
+    async function build(label,n,{forceOfficial=false,historyReference=false,noOpReference=false}={}) {
       const source=code(n), sourceSha256=digest(source), requestId=path.basename(workspace)+'-'+label;
-      const r=await controller.submit({protocolVersion:1,source,request:{requestId,sourceSha256,fqbn,workspace,sketchDir,sysroot:cfg.paths.sysroot,libraries:libs,forceOfficial}});
+      const r=await controller.submit({protocolVersion:1,source,request:{requestId,sourceSha256,fqbn,workspace,sketchDir,sysroot:cfg.paths.sysroot,libraries:libs,forceOfficial,historyReference,noOpReference}});
       assert.equal(r.success,true,JSON.stringify(r.error));await controller.acknowledge(requestId,{sourceSha256,success:true});
       assert.equal(r.officialFrontendInvoked,forceOfficial);
       return r;
@@ -107,6 +107,13 @@ for (const [env,fqbn,mcu] of [['CK_ARCHIVE_AVR_CONFIG','arduino:avr:uno','atmega
     const repeat=await build('repeat',2);assert.equal(repeat.counts.CompileGCC,0);assert.equal(hash(edit),hash(repeat));
     binary(full,'libfullprobe.a','int fullValue(){return 98;}\n');
     const change=await build('changed-archive',2);assert.notEqual(hash(change),hash(edit));cliRef(change);
-    if(avr){const official=await build('official-frontend',2,true); assert.equal(hash(official),hash(change));}
+    if(avr){
+      // Exercise the scheduler even for an unchanged sketch. Neither the
+      // history-disabled nor the official frontend path has a session PCH.
+      const uncached=await build('without-history',2,{historyReference:true,noOpReference:true});
+      assert.equal(hash(uncached),hash(change));
+      const official=await build('official-frontend',2,{forceOfficial:true});
+      assert.equal(hash(official),hash(change));
+    }
   });
 }

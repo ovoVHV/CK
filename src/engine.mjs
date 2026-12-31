@@ -189,7 +189,7 @@ export class BuildSession {
   const fixedAssets=sha(JSON.stringify(before.rows.filter(r=>!r[0].toLowerCase().startsWith(path.resolve(c.userLibraries).toLowerCase()+path.sep))));
   activity('任务调度：验证依赖、对象和历史产物');
   const execAt=performance.now();
-  const hot=earlyHot??(keepGraphs&&!fullFrontend&&sessionPch(c,plan,before,priorHot,!state,asyncRun));
+  const hot=earlyHot??(keepGraphs&&!fullFrontend?sessionPch(c,plan,before,priorHot,!state,asyncRun):null);
   const execution=!earlyHot&&hot?.stats.started?{...c,jobs:(c.jobs??8)-1}:c;
   const schedule=this.#scheduler.execute(execution,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,hot,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
   const [result,warm]=await Promise.allSettled([schedule,hot?.pending]);
