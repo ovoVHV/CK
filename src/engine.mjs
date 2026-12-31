@@ -9,6 +9,7 @@ import {avrProperties} from './avr-properties.mjs';
 import {esp32Properties} from './esp32-properties.mjs';
 import {isResourceExhaustion,attachFallbackAttempt} from './build-failures.mjs';
 import {observeNoOpTree,proveNoOp} from './noop.mjs';
+import {restartCore} from './native/restart-core.mjs';
 import {sessionPch} from './native/session-pch.mjs';
 import {projectReplay,sketchDiscovery} from './native/project-rediscovery.mjs';
 import {sketchSnapshot,mirrorMembers} from './sketch-files.mjs';
@@ -69,7 +70,7 @@ export class BuildSession {
  // One immutable request snapshot feeds all native frontend stages. Before
  // committing the build, unchanged() still reads the whole project again.
  const project={source,members};
- let earlyHot=null;
+ let earlyHot=null,restart=null;
  const sameMembers=state?.memberIdentity===members.identity&&!members.other.length;
  const baseRoots=roots({...c,explicitLibraries:[]});
  const inputs=[...new Set([...baseRoots,...(c.explicitLibraries??[])])];
@@ -148,7 +149,11 @@ export class BuildSession {
     const replayPlan=rediscover&&frontendReplay&&!c.discoveryCompileReference&&!c.pchDiagnostics&&c.features.coldScheduling!==false
      ?projectReplay(state,members,source,index):null;
     const {unchangedUnits,verifiedProbes}=replayPlan??{};
-    const deferCore=coreTransition||(canDeferCore&&sameContext&&sameAssets&&state.memberNames===names);
+    if(!state&&keepGraphs&&!members.other.length&&c.restartCoreRoot){
+     restart=restartCore(c,before,context,names);
+     if(restart)receipt.restartCore=restart.stats;
+    }
+    const deferCore=!!restart?.defer||coreTransition||(canDeferCore&&sameContext&&sameAssets&&state.memberNames===names);
     receipt.deferredCoreAdmission=deferCore;
     activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{deferCore,unchangedUnits,verifiedProbes,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
      provisionalIncludes=discovered.includes.join('\0');compilationDatabase(c,p,discovered,members);front=frontendObject(p,discovered.selected);buildPlan();coldFrontend(discovered);
@@ -191,7 +196,7 @@ export class BuildSession {
   const execAt=performance.now();
   const hot=earlyHot??(keepGraphs&&!fullFrontend?sessionPch(c,plan,before,priorHot,!state,asyncRun):null);
   const execution=!earlyHot&&hot?.stats.started?{...c,jobs:(c.jobs??8)-1}:c;
-  const schedule=this.#scheduler.execute(execution,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,hot,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
+  const schedule=this.#scheduler.execute(execution,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,hot,restoreCore:restart?.bind(plan),produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
   const [result,warm]=await Promise.allSettled([schedule,hot?.pending]);
   if(result.status==='rejected')throw result.reason;
   const scheduled=result.value;
@@ -231,6 +236,7 @@ export class BuildSession {
   if(graphAllowed)bootResult=state.bootResult;
   if(bootResult&&receipt.artifacts.find(a=>a.name==='sketch.ino.bootloader.bin')?.sha256!==bootResult.sha256)throw Error('Bootloader differs from the verified conversion');
   activity('固件验证：输入及产物验证完成，准备宿主交付');
+  restart?.finish(plan,scheduled);
   scheduled.commit();
   const sketchTrace=graphAllowed||receipt.coldDiscovery?.skippedProjectProbes
    ?state?.sketchTrace

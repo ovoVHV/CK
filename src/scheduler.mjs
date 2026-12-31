@@ -30,7 +30,7 @@ export class NativeScheduler {
  #history=new Map();#retained=new Map();#historyOrder=[];#historyBytes=0;#capacity;
  constructor({historyBytes=128*1024*1024}={}){this.#capacity=historyBytes;}
  reset(){this.#history.clear();this.#retained.clear();this.#historyOrder=[];this.#historyBytes=0;}
- async execute(c,plan,identity,{restore=true,hot=null,produced=new Map()}={}){
+ async execute(c,plan,identity,{restore=true,hot=null,restoreCore=null,produced=new Map()}={}){
   const decisions=[],steps=[],timings=[],batchTimings=[],runs=[],pending=[];let invocations=0;
   const historyKey=key=>sha(JSON.stringify([identity.context,identity.assets,identity.namespace,key]));
   const retentionKey=key=>sha(JSON.stringify([identity.context,identity.fixedAssets,identity.namespace,key]));
@@ -43,11 +43,16 @@ export class NativeScheduler {
   // the next batch. Only content-qualified tasks may be omitted from Ninja.
   for(const kinds of stages){const remaining=plan.rules.filter(r=>kinds.includes(r.kind));
    while(remaining.length){const batch=remaining.filter(r=>!r.inputs.some(f=>remaining.some(other=>other!==r&&other.output===f)));if(!batch.length)throw Error('Task cycle');const get=memoProof(),dirty=[];
+    const restored=restoreCore&&kinds[0]==='compile'?await restoreCore(batch,get):null;
     for(const r of batch){
      // Share fresh content observations only within this topological batch,
      // just as retained-object admission already does below. Output and .d
      // proofs remain individual; the request still rechecks all assets after
      // execution before committing any new authority.
+     if(restored?.has(r)&&coreOutputs.has(r.output)){
+      decisions.push({task:'compile',output:r.output,decision:'Restore',reason:'verified-restart-core',actualWrites:2,outputWritten:true,dependencyMetadataWritten:true});
+      continue;
+     }
      if(acceptsDiscoveryCompile(produced.get(r.output),r,c.features?.batchInputProof===false?undefined:get)){decisions.push({task:r.kind,output:r.output,decision:produced.get(r.output).producer==='sketch-pipeline'?'UsePipelinedObject':'UseDiscoveryObject',reason:'same-request-compiler-result-with-final-inputs',actualWrites:0});continue;}
      const key=commandKey(r),prior=this.#retained.get(r.output),current=get(r.output),matches=x=>x&&x.inputs.every(p=>get(p.file)?.sha256===p.sha256);
      const scopeMatch=prior&&(prior.retentionKey===retentionKey(key)||

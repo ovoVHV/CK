@@ -113,6 +113,7 @@ try{
   let cdpPort=0;if(qualify){const s=net.createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));cdpPort=s.address().port;await new Promise(r=>s.close(r));}
   const token=randomBytes(32).toString('hex'),host=path.join(session,'host.json');
   const config={schemaVersion:1,engineVersion:ENGINE_VERSION,paths:{sysroot,node,cli,ninja,cliConfig:configPath,userLibraries:path.join(buildUser,'libraries'),workspaceRoot:path.join(tempRoot,'CK_Builds/v9',workspaceNamespace,'sessions'),evidenceRoot:path.join(session,'evidence')},features:{enabled,independentDiscovery:true,frontendReplay:true,sessionHistory:true,assetBackend:'rust',receiptOptimize:false,noOpFastPath:true},limits:{jobs:defaultJobs(),maxWorkspaces:4,historyBytes:134217728,leaseTimeoutMs:120000,requestTimeoutMs:900000},allowedFqbns:TARGET_FAMILIES,sourceDateEpoch:1792800000};
+  if(enabled&&!qualify)config.paths.restartCoreRoot=path.join(local,'cache','v9-core-v1');
   const engineConfig=path.join(session,'engine.json');json(engineConfig,config);
   json(host,{enabled,disabledReason:enabled?null:'启动参数 --compat 明确选择了兼容编译',engineVersion:ENGINE_VERSION,protocolVersion:1,nodePath:node,enginePath:path.join(root,'src/desktop-bridge.mjs'),ninjaPath:ninja,allowedFqbns:config.allowedFqbns,workspaceNamespace,port,token});
   const env={...process.env,TEMP:tempRoot,TMP:tempRoot,CK_V91_DATA_ROOT:sysroot,CK_V9_CONFIG:host,CK_V9_ENGINE_CONFIG:engineConfig,CK_V91_PRODUCT_ROOT:local,CK_INSTALL_ROOT:install};

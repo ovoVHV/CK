@@ -15,9 +15,14 @@ export function validateConfig(c) {
  for(const name of ['CPATH','C_INCLUDE_PATH','CPLUS_INCLUDE_PATH','GCC_EXEC_PREFIX','LIBRARY_PATH','COMPILER_PATH','GCC_COMPARE_DEBUG'])if(process.env[name])throw Error('External search environment outside V9.0 profile: '+name);
  keys(c,['schemaVersion','engineVersion','paths','features','limits','allowedFqbns','sourceDateEpoch','assetValidation'],'config');
  if(c.schemaVersion!==PROTOCOL_VERSION||c.engineVersion!==ENGINE_VERSION)throw Error('Unsupported configuration version');
- keys(c.paths,['sysroot','node','cli','ninja','cliConfig','userLibraries','workspaceRoot','evidenceRoot'],'paths');
+ keys(c.paths,['sysroot','node','cli','ninja','cliConfig','userLibraries','workspaceRoot','evidenceRoot','restartCoreRoot'],'paths');
  const p=c.paths;for(const n of ['node','cli','ninja','cliConfig'])absolute(p[n],n,'file');for(const n of ['sysroot','userLibraries'])absolute(p[n],n,'directory');
  for(const n of ['workspaceRoot','evidenceRoot'])absolute(p[n],n);
+ if(p.restartCoreRoot!==undefined){
+  absolute(p.restartCoreRoot,'restartCoreRoot');
+  for(const dir of [p.workspaceRoot,p.evidenceRoot,p.userLibraries,path.join(p.sysroot,'packages')])
+   if(beneath(dir,p.restartCoreRoot,true)||beneath(p.restartCoreRoot,dir,true))throw Error('Core cache must be separate');
+ }
  if(path.resolve(p.node).toLowerCase()!==path.resolve(process.execPath).toLowerCase())throw Error('Controller must use the configured Node runtime');
  if(Number(process.versions.node.split('.')[0])!==24)throw Error('V9.0 requires the qualified Node 24 runtime');
  if(beneath(p.workspaceRoot,p.evidenceRoot,true)||beneath(p.evidenceRoot,p.workspaceRoot,true))throw Error('Sessions and evidence must be separate');
@@ -43,6 +48,6 @@ export function validateConfig(c) {
  const roots=[p.node,p.cli,p.ninja,p.cliConfig,p.userLibraries,path.join(packageRoot,'src'),path.join(packageRoot,'bin'),process.env.ComSpec??path.join(process.env.SystemRoot,'System32/cmd.exe'),
   path.join(p.sysroot,'packages/builtin/tools/ctags'),
   ...fs.readdirSync(p.sysroot).filter(n=>/^package.*\.json$/.test(n)).sort().map(n=>path.join(p.sysroot,n))];
- for(const r of roots){rejectReparse(r);if(!fs.existsSync(r))throw Error('Missing asset root: '+r);if(beneath(r,p.workspaceRoot,true)||beneath(r,p.evidenceRoot,true))throw Error('Mutable runtime inside validated assets');}
+ for(const r of roots){rejectReparse(r);if(!fs.existsSync(r))throw Error('Missing asset root: '+r);if(beneath(r,p.workspaceRoot,true)||beneath(r,p.evidenceRoot,true)||(p.restartCoreRoot&&beneath(r,p.restartCoreRoot,true)))throw Error('Mutable runtime inside validated assets');}
  return {...c,paths:Object.fromEntries(Object.entries(p).map(([k,v])=>[k,path.resolve(v)])),features,limits,assetValidation,assetRoots:[...new Set(roots.map(x=>path.resolve(x)))]};
 }

@@ -1,5 +1,6 @@
 import fs from 'node:fs';import path from 'node:path';import {spawn} from 'node:child_process';import readline from 'node:readline';import {randomUUID} from 'node:crypto';
 import {packageRoot} from './config.mjs';import {checkedWorkspace,rejectReparse} from './paths.mjs';import {validateRequest,BuildError} from './protocol.mjs';import {write,read,sha} from './resolver.mjs';
+import {publishCore} from './native/restart-core-store.mjs';
 export class BuildController {
  constructor(config,{desktopPid}={}){this.config=config;this.desktopPid=desktopPid;this.workspaces=new Map();this.requests=new Map();this.closed=false;this.allocation=Promise.resolve();}
  async reserve(key,id){
@@ -26,7 +27,7 @@ export class BuildController {
    child.once('error',e=>end(e.message));child.once('close',end);
   });
   child.stderr.on('data',b=>fs.appendFileSync(path.join(dir,'stderr.log'),b));
-  readline.createInterface({input:child.stdout}).on('line',line=>{try{const msg=JSON.parse(line);if(msg.type==='ready'){slot.pid=msg.pid;readyResolve();}else{const p=slot.pending.get(msg.id);if(!p)throw Error('Unexpected worker result');if(msg.type==='activity'){p.onActivity?.(msg.messages);return;}slot.pending.delete(msg.id);msg.type==='result'?p.resolve(msg.receipt):p.reject(Error(msg.error));}}catch(e){this.event('protocol-error',{key,error:String(e)});this.stopWorker(slot).catch(()=>{});}});
+  readline.createInterface({input:child.stdout}).on('line',line=>{try{const msg=JSON.parse(line);if(msg.type==='ready'){slot.pid=msg.pid;readyResolve();}else{const p=slot.pending.get(msg.id);if(!p)throw Error('Unexpected worker result');if(msg.type==='activity'){p.onActivity?.(msg.messages);return;}slot.pending.delete(msg.id);msg.type==='result'?p.resolve(msg.receipt,msg.pendingCore):p.reject(Error(msg.error));}}catch(e){this.event('protocol-error',{key,error:String(e)});this.stopWorker(slot).catch(()=>{});}});
   const timer=setTimeout(()=>{readyReject(new BuildError('WORKER_TIMEOUT','Worker startup timed out'));this.stopWorker(slot).catch(()=>{});},15000);
   try{await ready;}finally{clearTimeout(timer);}
  }
@@ -42,9 +43,17 @@ export class BuildController {
    await this.startWorker(key,slot);if(request.cancelled||signal?.aborted)throw new BuildError('CANCELLED','Cancelled before execution');
    const cfg=this.config,p=cfg.paths;
    const c={sysroot:p.sysroot,cli:p.cli,ninja:p.ninja,cliConfig:p.cliConfig,userLibraries:p.userLibraries,workspaceRoot:p.workspaceRoot,evidence:path.join(p.evidenceRoot,'runs'),assetRoots:cfg.assetRoots,features:cfg.features,historyBytes:cfg.limits.historyBytes,sourceDateEpoch:cfg.sourceDateEpoch,jobs:cfg.limits.jobs,...r,collections:[],explicitLibraries:r.libraries,buildProperties:[],validation:{mode:cfg.features.assetBackend==='rust'?'rust':'node',...(r.validationReference?{workers:4,bufferBytes:1048576,sizeGrouped:true}:cfg.assetValidation),...(r.assetOpenReference?{openWorkers:0}:{})},receiptOptimize:false};
+   if(p.restartCoreRoot){
+    c.restartCoreRoot=p.restartCoreRoot;
+    request.project=path.relative(p.workspaceRoot,r.workspace);
+   }
+   const receive=(resolve)=>(receipt,candidate)=>{
+    if(receipt?.success&&receipt.restartCore?.staged&&request.project)request.pendingCore=candidate;
+    resolve(receipt);
+   };
    c.deferCoreOnRediscovery=deferCoreOnRediscovery??cfg.features.deferCoreOnRediscovery;
    const timeout=setTimeout(abort,cfg.limits.requestTimeoutMs);let receipt;
-   try{receipt=await new Promise((resolve,reject)=>{slot.pending.set(r.requestId,{resolve,reject,onActivity});slot.runner.stdin.write(JSON.stringify({id:r.requestId,c,code:msg.source,options:{mode:r.forceOfficial?'official':'auto',frontendReplay:cfg.features.frontendReplay&&!r.frontendReference,objectRestore:cfg.features.sessionHistory&&!r.historyReference,linkHistory:cfg.features.sessionHistory&&!r.historyReference,noOpFastPath:r.noOpReference!==true}})+'\n',e=>{if(e)reject(e);});});}finally{clearTimeout(timeout);}
+   try{receipt=await new Promise((resolve,reject)=>{slot.pending.set(r.requestId,{resolve:receive(resolve),reject,onActivity});slot.runner.stdin.write(JSON.stringify({id:r.requestId,c,code:msg.source,options:{mode:r.forceOfficial?'official':'auto',frontendReplay:cfg.features.frontendReplay&&!r.frontendReference,objectRestore:cfg.features.sessionHistory&&!r.historyReference,linkHistory:cfg.features.sessionHistory&&!r.historyReference,noOpFastPath:r.noOpReference!==true}})+'\n',e=>{if(e)reject(e);});});}finally{clearTimeout(timeout);}
    if(request.cancelled||signal?.aborted)throw new BuildError('CANCELLED','Cancelled before result publication');
    request.active=false;request.receipt=receipt;
    if(!receipt.success){this.release(r.requestId,'build-failed');return receipt;}
@@ -55,7 +64,10 @@ export class BuildController {
   finally{signal?.removeEventListener('abort',abort);}
  }
  release(id,reason){const r=this.requests.get(id);if(!r)return;clearTimeout(r.timer);this.requests.delete(id);r.release();this.event('released',{id,key:r.key,reason});}
- async acknowledge(id,{sourceSha256,success}){const r=this.requests.get(id);if(!r?.receipt||r.receipt.sourceSha256!==sourceSha256)throw new BuildError('ACK_MISMATCH','Export acknowledgement differs');if(success!==true)return this.cancel(id);this.release(id,'host-verified-export');}
+ async acknowledge(id,{sourceSha256,success}){const r=this.requests.get(id);if(!r?.receipt||r.receipt.sourceSha256!==sourceSha256)throw new BuildError('ACK_MISMATCH','Export acknowledgement differs');if(success!==true)return this.cancel(id);
+  if(!r.cancelled&&!this.closed&&r.pendingCore)publishCore(this.config.paths.restartCoreRoot,r.project,r.pendingCore);
+  this.release(id,'host-verified-export');
+ }
  async stopWorker(slot){if(!slot.runner||slot.dead){if(slot.quarantined)throw new BuildError('WORKSPACE_QUARANTINED','Process exit unverified');return;}if(slot.stopping)return slot.stopping;
   slot.stopping=(async()=>{fs.writeFileSync(path.join(slot.dir,'cancel'),'cancel');await slot.exit;if(slot.quarantined)throw new BuildError('WORKSPACE_QUARANTINED','Process tree drain unverified');})().finally(()=>{slot.stopping=null;});return slot.stopping;}
  async cancel(id){const r=this.requests.get(id);if(!r)return;r.cancelled=true;if(r.active){await this.stopWorker(r.slot);}else if(r.receipt){try{await this.stopWorker(r.slot);}finally{this.release(id,'export-aborted');}}/* queued requests retain their queue position until predecessor releases */}
