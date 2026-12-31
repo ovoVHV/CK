@@ -226,18 +226,44 @@ function lexical(text) {
   }
   return result;
 }
+// Permit only a complete statement f(1, -2); or device.f(1, -2); inside
+// an observed body. No expressions, declarations, array indices or nested
+// calls. Both names must be non-macros in the compiler's actual -dD output.
+function standaloneIntegerCall(tokens, at, names) {
+  let open = at;
+  while (open > 0 && at - open <= 24 && tokens[open].value !== '(') open--;
+  if (tokens[open]?.value !== '(' || !names.has(tokens[open - 1]?.value)) return false;
+  let prefix = open - 2;
+  if (tokens[prefix]?.value === '.') {
+    if (!names.has(tokens[prefix - 1]?.value)) return false;
+    prefix -= 2;
+  }
+  if (!['{', '}', ';'].includes(tokens[prefix]?.value)) return false;
+  let pos = open + 1;
+  for (let arg = 0; arg < 8; arg++) {
+    if (tokens[pos]?.value === '-') pos++;
+    if (!tokens[pos++]?.number) return false;
+    if (tokens[pos]?.value === ')') return pos > at && tokens[pos + 1]?.value === ';';
+    if (tokens[pos++]?.value !== ',') return false;
+  }
+  return false;
+}
 export function reuseLiteralTransformation(template, nextSource) {
   if (!template) return null;
   const before = lexical(template.source), after = lexical(nextSource);
   if (!before || !after || before.length !== after.length) return null;
   const touched = new Set(), macros = new Set(template.macroNames);
+  const callNames = new Set(template.callNames);
   const significant = before.map((token, index) => ({ ...token, index }))
     .filter(token => !/^\s+$|^\/\/|^\/\*/.test(token.value));
   const positions = new Map(significant.map((token, position) => [token.index, position]));
   for (let i = 0; i < before.length; i++) {
     if (before[i].value === after[i].value) continue;
     if (!before[i].number || !after[i].number || before[i].line !== after[i].line || before[i].depth < 1) return null;
-    if (template.contract === 'official-delay-calls-v1') {
+    if (template.contract === 'standalone-integer-calls-v1') {
+      if (before[i].parens !== 1 || before[i].brackets !== 0 ||
+          !standaloneIntegerCall(significant, positions.get(i), callNames)) return null;
+    } else if (template.contract === 'official-delay-calls-v1') {
       if (before[i].parens !== 1 || before[i].brackets !== 0) return null;
       const at = positions.get(i), call = significant[at - 2]?.value;
       if (!['delay', 'delayMicroseconds'].includes(call) || significant[at - 1]?.value !== '(' ||

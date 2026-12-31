@@ -46,3 +46,27 @@ test('actual Blockly add-wait input changes comment numbering and body line coun
  assert(a.includes('@ck-source-begin:'));assert(b.includes('while (WiFi.status() != WL_CONNECTED)'));assert.notEqual(a.split('\n').length,b.split('\n').length);
  assert.notEqual(a.split('\n')[0],b.split('\n')[0]);
 });
+
+test('standalone integer calls in comparison loops reuse only the observed body transformation',()=>{
+ const block='  for (int i=0; i<3; ++i) {\n    analogWrite(5, 120);\n    motor.setSpeed(-128);\n  }\n';
+ const a=source.replace('void loop() {\n','void loop() {\n'+block);
+ const g=generated.replace('void loop() {\n','void loop() {\n'+block);
+ const edit=s=>s.replace('5, 120','6, 8').replace('-128','-200');
+ for(const preamble of ['', 'int count = 0;\n']){
+  const withGlobal=s=>s.replace('#include <WiFi.h>\n','#include <WiFi.h>\n'+preamble);
+  const t=captureTemplate(withGlobal(a),withGlobal(g),macros);
+  const result=replayTemplate(t,withGlobal(edit(a)));
+  assert.equal(result.hit,true,result.reason);assert.equal(result.code,withGlobal(edit(g)));
+  assert.equal(replayTemplate(result.template,withGlobal(a)).code,withGlobal(g));
+  for(const change of [edit(a).replace('i<3','i<4'),a.replace('120','110+10'),a.replace('5,','PIN,'),a.replace('120','120.0'),a.replace('setSpeed','other')]){
+   assert(!replayTemplate(t,withGlobal(change)).hit,change);
+  }
+ }
+ for(const def of ['#define analogWrite call','#define analogWrite(x,y) hook(x,y)','#define motor instance','#define setSpeed speed']){
+  assert(!replayTemplate(captureTemplate(a,g,macros+def),edit(a)).hit,def);
+ }
+ for(const statement of ['f(g(120));','int v(120);','f(a[120]);','if (120);','return f(120);','f(1+120);','v[120]=2;','ns::f(120);','obj.fn(1,120,x);']){
+  const replace=s=>s.replace('analogWrite(5, 120);',statement);
+  assert(!replayTemplate(captureTemplate(replace(a),replace(g),macros),replace(a).replace('120','99')).hit,statement);
+ }
+});
