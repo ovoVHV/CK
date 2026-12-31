@@ -13,6 +13,26 @@ export const proof=f=>{const b=fs.readFileSync(f);return {file:f,bytes:b.length,
 function memoProof(){const memo=new Map();return f=>{if(!memo.has(f)){try{memo.set(f,proof(f));}catch{memo.set(f,null);}}return memo.get(f);};}
 function remove(c,file){const base=path.resolve(c.workspace,'build'),f=path.resolve(file),rel=path.relative(base,f);if(!rel||rel.startsWith('..')||path.isAbsolute(rel))throw Error('Outside F isolated build');checkedBuildPath(c,f);if(fs.existsSync(f))fs.unlinkSync(f);}
 const stages=[['pch'],['compile'],['archive'],['link'],['image','metadata']];
+
+// Only the standalone CSV conversion can run beside the linker. Unknown
+// recipes keep the original barriers, as do all ELF consumers and merge.
+export function independentPartitions(c,plan){
+ if(plan.props?.['build.arch']?.toLowerCase()!=='esp32'||(c.jobs??8)<2||
+    c.features?.coldScheduling===false||c.features?.directExecution===false||
+    c.directExecutionReference||c.coldPipelineReference||c.nativeImageReference)return null;
+ const links=plan.rules.filter(r=>r.kind==='link');
+ const parts=plan.rules.filter(r=>r.name==='partitions');
+ if(links.length!==1||parts.length!==1||!supportsDirectRule(links[0]))return null;
+ const [part]=parts,argv=part.argv;
+ if(part.kind!=='image'||!supportsDirectRule(part)||part.inputs.length!==1||
+    argv.length!==4||path.basename(argv[0]).toLowerCase()!=='gen_esp32part.exe'||argv[1]!=='-q')return null;
+ const csv=path.join(plan.build,'partitions.csv'),bin=path.join(plan.build,'sketch.ino.partitions.bin');
+ if(path.resolve(part.directory,argv[2])!==csv||path.resolve(part.directory,part.inputs[0])!==csv||
+    path.resolve(part.directory,argv[3])!==bin||part.output!==bin||
+    plan.rules.some(r=>r.output===csv||(r!==part&&r.output===bin))||
+    links[0].inputs.some(input=>path.resolve(links[0].directory,input)===bin))return null;
+ return part;
+}
 const executeDecision={pch:'Compile',compile:'Compile',archive:'Rebuild',link:'Link',image:'Generate',metadata:'Generate'};
 export function packHistory(row){
  if(row.bytes.length<262144)return row;
@@ -41,9 +61,10 @@ export class NativeScheduler {
   const coreScope=r=>identity.coreKey&&(r===archive||(r.kind==='compile'&&coreOutputs.has(r.output)))?identity.coreKey:null;
   // A stage is a topological batch. Completed outputs are fixed file inputs of
   // the next batch. Only content-qualified tasks may be omitted from Ninja.
-  for(const kinds of stages){const remaining=plan.rules.filter(r=>kinds.includes(r.kind));
+  const partition=independentPartitions(c,plan);
+  for(const stageKinds of stages){const remaining=plan.rules.filter(r=>stageKinds.includes(r===partition?'link':r.kind));
    while(remaining.length){const batch=remaining.filter(r=>!r.inputs.some(f=>remaining.some(other=>other!==r&&other.output===f)));if(!batch.length)throw Error('Task cycle');const get=memoProof(),dirty=[];
-    const restored=restoreCore&&kinds[0]==='compile'?await restoreCore(batch,get):null;
+    const restored=restoreCore&&stageKinds[0]==='compile'?await restoreCore(batch,get):null;
     for(const r of batch){
      // Share fresh content observations only within this topological batch,
      // just as retained-object admission already does below. Output and .d
@@ -66,7 +87,8 @@ export class NativeScheduler {
      }
     }
     if(dirty.length){
-     const stage={pch:'预编译头',compile:'对象编译',archive:'静态归档',link:'链接固件',image:'生成镜像',metadata:'产物元数据'}[kinds[0]];reportActivity(c,`${stage}：开始 ${dirty.length} 项任务`);let completed=0;const taskDone=r=>reportActivity(c,`${stage}：完成 ${++completed}/${dirty.length} · ${path.basename(r.output)}`);
+     const kinds=[...new Set(dirty.map(r=>r.kind))];
+     const stage=kinds.includes('link')&&kinds.includes('image')?'链接固件与生成分区表':{pch:'预编译头',compile:'对象编译',archive:'静态归档',link:'链接固件',image:'生成镜像',metadata:'产物元数据'}[kinds[0]];reportActivity(c,`${stage}：开始 ${dirty.length} 项任务`);let completed=0;const taskDone=r=>reportActivity(c,`${stage}：完成 ${++completed}/${dirty.length} · ${path.basename(r.output)}`);
 
      const direct=c.features?.directExecution!==false&&!c.directExecutionReference&&['avr','esp32'].includes(plan.props['build.arch']?.toLowerCase())&&dirty.every(supportsDirectRule);
      if(direct){

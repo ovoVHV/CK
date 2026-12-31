@@ -15,6 +15,7 @@ import {preprocessIdentity} from './native/preprocess-proof.mjs';
 import {compileIdentity,observeDiscoveryCompile} from './native/discovery-compile-proof.mjs';
 import {readNativeDependencies} from './native/depfile.mjs';
 import {discoveryFrontier} from './native/discovery-order.mjs';
+import {parallelProbes,probePrefixes} from './native/parallel-probes.mjs';
 import {DiscoveryPool} from './native/discovery-pool.mjs';
 import {RequestLibraryPch} from './native/library-pch.mjs';
 import {nonInteractiveStdio} from './process-stdio.mjs';
@@ -89,6 +90,7 @@ export async function discover(c,p,index,{onSketchReady,deferCore=false,unchange
  Object.defineProperty(result,'sketchPreprocess',{enumerable:false,writable:true,value:null});
  Object.defineProperty(result,'compiledObjects',{enumerable:false,writable:true,value:compiledObjects});
  const coreJobs=[],sketchJobs=[];
+ let ahead=null;
  // The diagnostic selector only disables optimizations for matched desktop
  // A/B tests; it cannot bypass any content proof or enable unsupported inputs.
  const optimized=c.features?.coldScheduling!==false&&(!process.env.CK_DIAGNOSTIC_DISPATCH||fs.readFileSync(process.env.CK_DIAGNOSTIC_DISPATCH,'utf8')==='candidate');
@@ -210,10 +212,28 @@ export async function discover(c,p,index,{onSketchReady,deferCore=false,unchange
   const libraryPlan=eager?plans?.get(identity):null;
   const libraryResult=earlyResults.has(identity)?await earlyResults.get(identity):libraryPlan?await libraryPch.compile(libraryPlan,args,c.sysroot):null;
   if(libraryResult?.attempt)libraryResult.attempt.consumed=true;
-  const executed=libraryResult?.actual??(eager?args:canonical),r=libraryResult?.result??await pool.run(0,()=>runCompiler(executed,c.sysroot));
+  const candidate=capture&&ahead?.take(dirs,canonical);
+  const predicted=candidate?await candidate:null;
+  const executed=predicted?.argv??libraryResult?.actual??(eager?args:canonical);
+  const pending=predicted?.result??libraryResult?.result??pool.run(0,()=>runCompiler(executed,c.sysroot));
+  // A full Core already occupies the pool on a cold start.
+  if(capture&&!ahead&&earlyLibrary&&workers>=4&&coreJobs.length<workers&&p['build.arch'].toLowerCase()==='esp32'&&
+     !c.coldPipelineReference&&!c.discoveryBatchReference&&!c.coldLibraryPchReference&&!c.pchDiagnostics&&sourceHeaders.length){
+   // The ordinary probe was queued first. Only that probe can select a
+   // library; predictions cannot add an include path to the real queue.
+   const prefixes=probePrefixes(index,sourceHeaders,'esp32',[c.sketchDir,sketchRoot],dirs,workers>=6?2:1);
+   const makeCommand=list=>{
+    const argv=preprocArgs(p,unit.file,list);
+    argv[argv.indexOf('-o')+1]=captureFile;
+    return [...argv,'-dD','-H'];
+   };
+   ahead=parallelProbes({prefixes,makeCommand,source:unit.file,cwd:c.sysroot,scratch:path.dirname(captureFile),pool,run:runCompiler});
+   result.timings.parallelProbes=ahead.stats;
+  }
+  const r=await pending;
   let observedDeps;
   if(eager&&r.code===0){const object=args[output+1],record=libraryResult?.attempt?libraryResult.record:observeDiscoveryCompile({argv:args,actualArgv:executed,pchGrant:libraryResult?.grant,cwd:c.sysroot,source:unit.file,output:object,depfile:object.replace(/\.o$/,'.d'),identity});if(record){compiledObjects.set(object,record);observedDeps=record.positiveIncludes;}}
-  if(capture&&r.code===0){const bytes=fs.readFileSync(captureFile);sketchPreprocess={identity:preprocessIdentity(canonical,c.sysroot,fs.readFileSync(unit.file)),bytes,sha256:sha(bytes),includeOrder:version};}
+  if(capture&&r.code===0){const bytes=predicted?.bytes??fs.readFileSync(captureFile);sketchPreprocess={identity:preprocessIdentity(canonical,c.sysroot,fs.readFileSync(unit.file)),bytes,sha256:sha(bytes),includeOrder:version};}
   // Keep Arduino's C++ discovery probe for C library units. Once it has
   // succeeded, the actual C recipe can use an available slot before the
   // scheduler's compile barrier. Only the final argv and .d closure admit it.
@@ -251,6 +271,8 @@ export async function discover(c,p,index,{onSketchReady,deferCore=false,unchange
    }
    if(probe.code===0){
    if(pos>0&&history)rememberProbe(history,unit,probe,directories(unit),c.sysroot);
+   // No speculative reader may outlive the raw sketch it consumed.
+   if(pos===0&&ahead)await ahead.close();
    if(pos===0&&onSketchReady){result.timings.sketchReadyMs=performance.now()-started;result.sketchPreprocess=sketchPreprocess?.includeOrder===includes.join('\0')?sketchPreprocess:null;
     // This candidate is speculative until the complete library closure has
     // been checked. The final planner rechecks its full command and inputs.
@@ -265,6 +287,7 @@ export async function discover(c,p,index,{onSketchReady,deferCore=false,unchange
  }catch(error){failure=error;}
  // Even a rejected resolver must not let old compilers write while the
  // fallback clears this workspace. Cancellation still drains the owned Job.
+ if(ahead)await ahead.close();
  const coreFailures=(await Promise.all([...coreJobs,...sketchJobs])).filter(Boolean);
  await Promise.allSettled(earlyJobs);
  if(libraryPch)await libraryPch.close();

@@ -27,6 +27,8 @@ export function formatBuildDiagnostics(r) {
  if(r.noOpFastPath?.hit && Number.isFinite(r.phases?.noOpOutputValidationMs))lines.push(`[Timing] V9 相同源码：构建目录与产物复核=${seconds('noOpOutputValidationMs')}`);
  lines.push(`[Timing] V9 资产校验：前=${seconds('inputValidationMs')}，后=${seconds('postValidationMs')}；发现及并行编译=${seconds('discoveryMs')}；官方前端=${seconds('officialFrontendMs')}`);
  lines.push(`[Timing] V9 原型=${seconds('prototypeMs')}；任务执行（含收据观察）=${seconds('executeMs')}；收据观察=${seconds('ruleObservationMs')}`);
+ const probes=r.coldDiscovery?.parallelProbes;
+ if(probes?.started)lines.push('[V9] 并行依赖探测：启动 '+probes.started+'，按实际依赖顺序采用 '+probes.consumed+'，丢弃 '+probes.discarded+'。');
  if(r.coldDiscovery)lines.push('[Timing] V9 库选择完成='+((r.coldDiscovery.selectionReadyMs??0)/1000).toFixed(3)+'s（从发现开始计时，已包含库编译；与 Core 编译重叠）');
  if(r.coldPipeline)lines.push('[V9] Sketch 提前编译='+count('PipelinedSketchGCC')+'；开始='+ (r.coldPipeline.sketchStartedMs/1000).toFixed(3)+'s，结束='+(r.coldPipeline.sketchFinishedMs/1000).toFixed(3)+'s（相对发现开始；已计入并行阶段）');
  if(Number.isFinite(r.phases?.prepareMs))lines.push('[Timing] V9 属性='+seconds('propertiesMs')+'；准备='+seconds('prepareMs')+'；索引='+seconds('indexMs')+'；构图='+seconds('graphMs')+'；NoOp 授权观察='+seconds('noOpAuthorityCaptureMs'));
