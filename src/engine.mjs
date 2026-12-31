@@ -9,6 +9,7 @@ import {avrProperties} from './avr-properties.mjs';
 import {esp32Properties} from './esp32-properties.mjs';
 import {isResourceExhaustion,attachFallbackAttempt} from './build-failures.mjs';
 import {observeNoOpTree,proveNoOp} from './noop.mjs';
+import {sessionPch} from './native/session-pch.mjs';
 import {projectReplay,sketchDiscovery} from './native/project-rediscovery.mjs';
 import {sketchSnapshot,mirrorMembers} from './sketch-files.mjs';
 import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';import {randomUUID} from 'node:crypto';
@@ -68,6 +69,7 @@ export class BuildSession {
  // One immutable request snapshot feeds all native frontend stages. Before
  // committing the build, unchanged() still reads the whole project again.
  const project={source,members};
+ let earlyHot=null;
  const sameMembers=state?.memberIdentity===members.identity&&!members.other.length;
  const baseRoots=roots({...c,explicitLibraries:[]});
  const inputs=[...new Set([...baseRoots,...(c.explicitLibraries??[])])];
@@ -101,6 +103,9 @@ export class BuildSession {
  const unchanged=()=>{const now=sketchSnapshot(c.sketchDir);return now.identity===members.identity&&JSON.stringify(now.other)===JSON.stringify(members.other)&&norm(fs.readFileSync(sourceFile,'utf8'))===source;};
  receipt.projectFiles=members.files.map(({name,digest})=>({name,sha256:digest}));
  const keepGraphs=mode!=='official'&&objectRestore&&linkHistory&&frontendReplay&&c.features.sessionHistory&&c.historyBytes!==0;
+ // A graph restored from history is deliberately missing live cache grants.
+ // Only the active session can authorize a header with this same namespace.
+ const priorHot=keepGraphs&&sameContext&&sameAssets&&state.memberNames===names?state.hot:null;
  if(!keepGraphs||!sameMembers||state?.official||(!coreTransition&&(!sameContext||!sameAssets)))this.#graphs.clear();
  const graphKey=keepGraphs&&directives&&!members.other.length?sha(JSON.stringify([context(c),before.sha256,members.identity,names,source])):null;
  const activeGraph=mode!=='official'&&sameContext&&sameAssets&&directives&&directives===state.directives&&sameMembers&&!state.official;
@@ -150,7 +155,7 @@ export class BuildSession {
      const sketch=plan.rules.find(r=>r.kind==='compile'&&r.inputs[0]===path.join(plan.build,'sketch/sketch.ino.cpp'));
      // PCH-dependent recipes keep the ordinary PCH-before-Sketch scheduler.
      if(sketch.inputs.length!==1||plan.rules.some(r=>r.kind==='pch'))return;
-     const queuedAt=performance.now();await pool.run(c.discoveryBatchReference!==false?0:-1,async()=>{
+     const queuedAt=performance.now(),sketchJob=pool.run(c.discoveryBatchReference!==false?0:-1,async()=>{
       activity('编译 Sketch：开始 sketch.ino.cpp');const start=performance.now(),identity=compileIdentity(sketch.argv,sketch.directory),r=await asyncRun(sketch.argv,sketch.directory);
       activity('编译 Sketch：'+(r.code===0?'完成':'失败')+' sketch.ino.cpp');
       receipt.coldPipeline={sketchStartedMs:start-dt,sketchFinishedMs:performance.now()-dt,queueMs:start-queuedAt,processMs:r.elapsedMs};
@@ -160,6 +165,11 @@ export class BuildSession {
       if(record){record.producer='sketch-pipeline';discovered.compiledObjects.set(sketch.output,record);}
       receipt.coldPipeline.compiled=1;
      });
+     // Without any libraries or member units the search order is already final.
+     // Share the discovery worker budget and drain both jobs even on failure.
+     if(keepGraphs&&!state&&!discovered.selected.length)earlyHot=sessionPch(c,plan,before,null,true,
+      (argv,cwd)=>pool.run(0,()=>asyncRun(argv,cwd)));
+     try{await sketchJob;}finally{await earlyHot?.pending;}
     }});receipt.phases.discoveryMs=performance.now()-dt;receipt.coldDiscovery=d.timings;receipt.libraryPch=d.libraryPch??[];write(path.join(c.evidence,label+'.discovery.json'),d);write(path.join(c.evidence,label+'.index.json'),index);if(provisionalIncludes!==null&&provisionalIncludes!==d.includes.join('\0')){plan=null;frontendReady=false;template=null;if(receipt.coldPipeline)receipt.coldPipeline.invalidatedByFinalDiscovery=true;}compilationDatabase(c,p,d,members);front=frontendObject(p,d.selected);receipt.discoveryMode='independent';
    }
    if(!plan)buildPlan();
@@ -178,7 +188,14 @@ export class BuildSession {
   if(graphAllowed&&state.auxiliary)for(const x of state.auxiliary)writeChanged(x.file,x.bytes);
   const fixedAssets=sha(JSON.stringify(before.rows.filter(r=>!r[0].toLowerCase().startsWith(path.resolve(c.userLibraries).toLowerCase()+path.sep))));
   activity('任务调度：验证依赖、对象和历史产物');
-  const execAt=performance.now(),scheduled=await this.#scheduler.execute(c,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
+  const execAt=performance.now();
+  const hot=earlyHot??(keepGraphs&&!fullFrontend&&sessionPch(c,plan,before,priorHot,!state,asyncRun));
+  const execution=!earlyHot&&hot?.stats.started?{...c,jobs:(c.jobs??8)-1}:c;
+  const schedule=this.#scheduler.execute(execution,plan,{context:context(c),assets:before.sha256,fixedAssets,namespace:sha(JSON.stringify([before.namespaceSha256,names])),coreKey:fullFrontend?null:coreKey,coreTransition:coreTransition&&!fullFrontend},{restore:objectRestore&&linkHistory,hot,produced:!graphAllowed&&d.compiledObjects?d.compiledObjects:new Map()});
+  const [result,warm]=await Promise.allSettled([schedule,hot?.pending]);
+  if(result.status==='rejected')throw result.reason;
+  const scheduled=result.value;
+  if(hot)receipt.sessionPch=hot.stats;
   if(receipt.libraryChange){
    const outputs=new Set(plan.rules.find(r=>r.name==='core-archive')?.inputs??[]);
    receipt.libraryChange.coreObjects=outputs.size;
@@ -218,12 +235,12 @@ export class BuildSession {
   const sketchTrace=graphAllowed||receipt.coldDiscovery?.skippedProjectProbes
    ?state?.sketchTrace
    :sketchDiscovery(d,generated,c.sysroot);
-  this.#state={context:context(c),sketchTrace,coreKey,libraries,assetSha256:before.sha256,namespace:before.namespaceSha256,fixedAssets,source,directives,p,d,front,plan:qualifiedPlan,template,rules:ruleProof,auxiliary,bootResult};
+  this.#state={context:context(c),hot:hot?.stats.ready?warm.value:null,sketchTrace,coreKey,libraries,assetSha256:before.sha256,namespace:before.namespaceSha256,fixedAssets,source,directives,p,d,front,plan:qualifiedPlan,template,rules:ruleProof,auxiliary,bootResult};
   receipt.success=true;receipt.wallMs=performance.now()-at;receipt.officialFrontendInvoked=fullFrontend;receipt.frontendMode=receipt.frontend.replayed?'session-prototype-replay':fullFrontend?'official':'compiler-and-ctags';receipt.compilerInvoked=receipt.steps.some(x=>x.kind==='COMPILE');receipt.ninjaInvocations=scheduled.invocations;receipt.sourceSha256=sha(source);receipt.fqbn=c.fqbn;
   const unusedSpeculative=!graphAllowed&&!fullFrontend?(d.speculativeCompiles??[]).filter(p=>!p.consumed&&Number.isInteger(p.pid)):[];
   const discoveryCompiles=!graphAllowed&&!fullFrontend?d.probes.filter(p=>p.kind==='compile').length+unusedSpeculative.length:0;
   receipt.speculativeCompilation=graphAllowed?{started:0,consumed:0,discarded:0}:{started:d.speculativeCompiles?.length??0,consumed:d.speculativeCompiles?.filter(p=>p.consumed).length??0,discarded:unusedSpeculative.length};
-  receipt.counts={LibraryPchGCC:graphAllowed?0:d.libraryPch?.length??0,DiscoveryGCC:receipt.graphReuse.hit?0:null,DiscoveryCompileGCC:discoveryCompiles,PrototypeGCC:receipt.frontend.replayed||receipt.prototypePreprocessReused?0:1,CTags:receipt.frontend.replayed?0:1,CompileGCC:receipt.steps.filter(x=>x.kind==='COMPILE').length+discoveryCompiles+(receipt.coldPipeline?.compiled??0),PipelinedSketchGCC:receipt.coldPipeline?.compiled??0,SchedulerCompileGCC:receipt.steps.filter(x=>x.kind==='COMPILE').length,ObjectProducedDuringDiscovery:scheduled.decisions.filter(x=>x.decision==='UseDiscoveryObject').length,PchGCC:receipt.steps.filter(x=>x.kind==='PCH').length+(!graphAllowed?(d.libraryPch?.length??0):0),Linker:receipt.steps.filter(x=>x.kind==='LINK').length,ImageGenerator:receipt.steps.filter(x=>x.kind==='IMAGE').length,CacheRestored:scheduled.decisions.filter(x=>x.decision==='Restore').length,ObjectRestored:scheduled.decisions.filter(x=>x.task==='compile'&&x.decision==='Restore').length,ObjectRetained:scheduled.decisions.filter(x=>x.task==='compile'&&x.decision==='Reuse').length,PchRestored:scheduled.decisions.filter(x=>x.task==='pch'&&x.decision==='Restore').length,LinkRestored:scheduled.decisions.filter(x=>x.task==='link'&&x.decision==='Restore').length,ImageRestored:scheduled.decisions.filter(x=>x.task==='image'&&x.decision==='Restore').length,RestoredFileWrites:scheduled.decisions.reduce((n,x)=>n+(x.actualWrites??0),0)};if(!fullFrontend)receipt.counts.DiscoveryGCC=receipt.graphReuse.hit?0:d.probes.filter(p=>p.kind!=='compile').length;
+  receipt.counts={LibraryPchGCC:graphAllowed?0:d.libraryPch?.length??0,DiscoveryGCC:receipt.graphReuse.hit?0:null,DiscoveryCompileGCC:discoveryCompiles,PrototypeGCC:receipt.frontend.replayed||receipt.prototypePreprocessReused?0:1,CTags:receipt.frontend.replayed?0:1,CompileGCC:receipt.steps.filter(x=>x.kind==='COMPILE').length+discoveryCompiles+(receipt.coldPipeline?.compiled??0),PipelinedSketchGCC:receipt.coldPipeline?.compiled??0,SchedulerCompileGCC:receipt.steps.filter(x=>x.kind==='COMPILE').length,ObjectProducedDuringDiscovery:scheduled.decisions.filter(x=>x.decision==='UseDiscoveryObject').length,PchGCC:(hot?.stats.started?1:0)+receipt.steps.filter(x=>x.kind==='PCH').length+(!graphAllowed?(d.libraryPch?.length??0):0),Linker:receipt.steps.filter(x=>x.kind==='LINK').length,ImageGenerator:receipt.steps.filter(x=>x.kind==='IMAGE').length,CacheRestored:scheduled.decisions.filter(x=>x.decision==='Restore').length,ObjectRestored:scheduled.decisions.filter(x=>x.task==='compile'&&x.decision==='Restore').length,ObjectRetained:scheduled.decisions.filter(x=>x.task==='compile'&&x.decision==='Reuse').length,PchRestored:scheduled.decisions.filter(x=>x.task==='pch'&&x.decision==='Restore').length,LinkRestored:scheduled.decisions.filter(x=>x.task==='link'&&x.decision==='Restore').length,ImageRestored:scheduled.decisions.filter(x=>x.task==='image'&&x.decision==='Restore').length,RestoredFileWrites:scheduled.decisions.reduce((n,x)=>n+(x.actualWrites??0),0)};if(!fullFrontend)receipt.counts.DiscoveryGCC=receipt.graphReuse.hit?0:d.probes.filter(p=>p.kind!=='compile').length;
   receipt.compilerInvoked=receipt.compilerInvoked||discoveryCompiles>0||(receipt.coldPipeline?.compiled??0)>0;
   Object.assign(this.#state,{outputIdentity,lastReceipt:receipt,memberIdentity:members.identity,memberNames:names,official:fullFrontend});
   if(graphKey&&!fullFrontend&&template){

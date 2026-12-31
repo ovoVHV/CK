@@ -30,7 +30,7 @@ export class NativeScheduler {
  #history=new Map();#retained=new Map();#historyOrder=[];#historyBytes=0;#capacity;
  constructor({historyBytes=128*1024*1024}={}){this.#capacity=historyBytes;}
  reset(){this.#history.clear();this.#retained.clear();this.#historyOrder=[];this.#historyBytes=0;}
- async execute(c,plan,identity,{restore=true,produced=new Map()}={}){
+ async execute(c,plan,identity,{restore=true,hot=null,produced=new Map()}={}){
   const decisions=[],steps=[],timings=[],batchTimings=[],runs=[],pending=[];let invocations=0;
   const historyKey=key=>sha(JSON.stringify([identity.context,identity.assets,identity.namespace,key]));
   const retentionKey=key=>sha(JSON.stringify([identity.context,identity.fixedAssets,identity.namespace,key]));
@@ -64,7 +64,11 @@ export class NativeScheduler {
      const stage={pch:'预编译头',compile:'对象编译',archive:'静态归档',link:'链接固件',image:'生成镜像',metadata:'产物元数据'}[kinds[0]];reportActivity(c,`${stage}：开始 ${dirty.length} 项任务`);let completed=0;const taskDone=r=>reportActivity(c,`${stage}：完成 ${++completed}/${dirty.length} · ${path.basename(r.output)}`);
 
      const direct=c.features?.directExecution!==false&&!c.directExecutionReference&&['avr','esp32'].includes(plan.props['build.arch']?.toLowerCase())&&dirty.every(supportsDirectRule);
-     if(direct){const result=await executeBatch(dirty,c.jobs??8,{onComplete:taskDone});runs.push({executor:'direct',code:0,elapsedMs:result.elapsedMs,tasks:result.results});batchTimings.push({kinds,tasks:dirty.length,executor:'direct',elapsedMs:result.elapsedMs});
+     if(direct){
+      const accelerated=hot?.adapt?.(dirty);
+      const result=await executeBatch(accelerated?.actual??dirty,c.jobs??8,{onComplete:taskDone});
+      accelerated?.finish();
+      runs.push({executor:'direct',code:0,elapsedMs:result.elapsedMs,tasks:result.results});batchTimings.push({kinds,tasks:dirty.length,executor:'direct',elapsedMs:result.elapsedMs});
       if(result.results.length!==dirty.length)throw Error('Scheduled/observed task count mismatch');
       for(const [i,r]of dirty.entries()){const {stdout,stderr,...timing}=result.results[i];timings.push(timing);steps.push({kind:r.kind.toUpperCase(),output:path.basename(r.output)});}
      }else{const stagePlan={...plan,rules:dirty,finalOutputs:dirty.map(r=>r.output)},ninja=emitGraph(stagePlan),start=Date.now();let pendingOutput='';const onStdout=text=>{pendingOutput+=text;let end;while((end=pendingOutput.indexOf('\n'))>=0){const line=pendingOutput.slice(0,end).trim();pendingOutput=pendingOutput.slice(end+1);if(/^\[\d+\/\d+\] /.test(line))reportActivity(c,`${stage}：${line}`);}if(pendingOutput.length>8192)pendingOutput=pendingOutput.slice(-8192);};const run=await asyncRun([c.ninja,'-C',plan.build,'-f',ninja,'-j',String(c.jobs??8),'-d','keepdepfile'],c.sysroot,{onStdout});invocations++;runs.push(run);batchTimings.push({kinds,tasks:dirty.length,executor:'ninja',elapsedMs:run.elapsedMs});if(run.code)throw Error(run.stderr+run.stdout);const actual=[...run.stdout.matchAll(/^\[\d+\/\d+\] (\S+) (.+)$/gm)].map(m=>({kind:m[1],output:m[2]}));if(actual.length!==dirty.length)throw Error('Scheduled/observed task count mismatch');steps.push(...actual);for(const r of dirty){const f=path.join(plan.graph,'timings',r.name+'.json');if(!fs.existsSync(f)||fs.statSync(f).mtimeMs<start-2)throw Error('Missing executor result');timings.push({rule:r.name,kind:r.kind,...JSON.parse(fs.readFileSync(f,'utf8'))});}}

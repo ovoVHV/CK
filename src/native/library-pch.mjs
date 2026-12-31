@@ -13,18 +13,21 @@ function leading(text){
  for(;;){text=text.trimStart();if(text.startsWith('//')){const end=text.indexOf('\n');if(end<0)return '';text=text.slice(end+1);}
   else if(text.startsWith('/*')){const end=text.indexOf('*/');if(end<0)return '';text=text.slice(end+2);}else return text;}
 }
+export function guardedPchHeader(header){
+ const body=leading(fs.readFileSync(header,'utf8'));
+ // Absolute wrapper inclusion must not change include-next's starting point.
+ if(/\b(?:include_next|__has_include_next)\b/.test(body))return false;
+ const guard=body.match(/^#\s*ifndef\s+([A-Za-z_]\w*)[^\S\r\n]*(?:\r?\n)/);
+ const once=/^#\s*pragma\s+once[^\S\r\n]*(?:\r?\n|$)/.test(body);
+ return once||!!guard&&new RegExp('^#\\s*define\\s+'+guard[1]+'[^\\S\\r\\n]*(?:\\r?\\n|$)').test(leading(body.slice(guard[0].length)));
+}
 export function firstGuardedHeader(entry,searchDirectories){
  const text=leading(fs.readFileSync(entry.file,'utf8'));
  const first=text.match(/^#\s*include\s*([<"])([^>"\r\n]+)[>"]\s*(?:\r?\n|$)/);
  if(!first)return null;
  const dirs=[...(first[1]==='"'?[path.dirname(entry.file)]:[]),...searchDirectories(entry.arguments,entry.directory)];
- const header=dirs.map(d=>path.resolve(d,first[2])).find(f=>fs.existsSync(f));if(!header)return null;
- const body=leading(fs.readFileSync(header,'utf8'));
- // Absolute wrapper inclusion must not change include-next's starting point.
- if(/\b(?:include_next|__has_include_next)\b/.test(body))return null;
- const guard=body.match(/^#\s*ifndef\s+([A-Za-z_]\w*)[^\S\r\n]*(?:\r?\n)/);
- const once=/^#\s*pragma\s+once[^\S\r\n]*(?:\r?\n|$)/.test(body);
- if(!once&&(!guard||!new RegExp('^#\\s*define\\s+'+guard[1]+'[^\\S\\r\\n]*(?:\\r?\\n|$)').test(leading(body.slice(guard[0].length)))))return null;
+ const header=dirs.map(d=>path.resolve(d,first[2])).find(f=>fs.existsSync(f));
+ if(!header||!guardedPchHeader(header))return null;
  const expanded=responses(entry.arguments.slice(1),entry.directory).expanded;
  if(expanded.some(a=>/^(?:-include|-imacros|-Wp,|-Xpreprocessor|-save-temps|-fpreprocessed)/.test(a)))return null;
  const args=entry.arguments.filter(a=>a!==entry.file),at=args.indexOf('-o');if(at<0)return null;args.splice(at,2);
