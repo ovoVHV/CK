@@ -17,7 +17,7 @@ export function sketchDiscovery(d,generated,sysroot){
  return {indexSha256:d.indexSha256,prefix,inputs:[...inputs]};
 }
 
-export function unchangedProjectUnits(previous,members,source,index){
+export function projectReplay(previous,members,source,index){
  if(!previous||previous.official||previous.source!==source||previous.template?.source!==source||
     !Array.isArray(previous.d?.selected)||!members.units.length||members.other.length||
     previous.memberNames!==JSON.stringify(members.names)||previous.plan.rules.some(r=>r.kind==='pch'))return null;
@@ -60,5 +60,32 @@ export function unchangedProjectUnits(previous,members,source,index){
   if(r?.kind!=='compile'||!r.dependencyMetadata||!r.inputs.some(i=>key(i.file)===key(file)))continue;
   if(r.inputs.every(i=>covered(i.file)))unchanged.add(file);
  }
- return unchanged.has(path.join(root,'sketch.ino.cpp'))?unchanged:null;
+ if(!unchanged.has(path.join(root,'sketch.ino.cpp')))return null;
+ // A successful probe proves only that this unit did not request another
+ // library at that point in the queue. Its input set may differ from the
+ // final .d (later libraries can affect even an earlier __has_include).
+ const verifiedProbes=new Map();
+ if(previous.d.selected.length&&previous.d.unitProbes){
+  for(const [file,row] of previous.d.unitProbes){
+   if(covered(file)&&row.inputs.every(covered))verifiedProbes.set(file,row);
+  }
+ }
+ return {unchangedUnits:unchanged,verifiedProbes};
+}
+
+// Only the ordered consumer can publish a successful probe. Failed probes
+// and work discarded by an earlier missing header are never replayable.
+export function rememberProbe(history,unit,probe,dirs,sysroot){
+ if(!history||probe.code!==0||!Array.isArray(probe.positiveIncludes))return;
+ const inputs=probe.positiveIncludes.map(f=>path.resolve(sysroot,f));
+ if(probe.kind==='compile'){
+  if(probe.positiveObservation!=='compiler-MMD-plus-complete-system-asset-proof'||
+     !inputs.includes(path.resolve(unit.file)))return;
+ }else if(probe.kind!=='preprocess'||probe.positiveObservation!=='compiler-H')return;
+ history.set(unit.file,{dirs,inputs});
+}
+
+export function matchingProbe(history,unit,dirs){
+ const row=history?.get(unit.file);
+ return row&&row.dirs.length===dirs.length&&row.dirs.every((d,i)=>d===dirs[i])?row:null;
 }

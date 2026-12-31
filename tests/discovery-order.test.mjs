@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {discoveryFrontier} from '../src/native/discovery-order.mjs';
-import {unchangedProjectUnits,sketchDiscovery} from '../src/native/project-rediscovery.mjs';
+import {projectReplay,sketchDiscovery,matchingProbe,rememberProbe} from '../src/native/project-rediscovery.mjs';
 import {sketchSnapshot} from '../src/sketch-files.mjs';
 import {discover,compilationDatabase} from '../src/discovery.mjs';
 import {buildIndex} from '../src/resolver.mjs';
@@ -60,6 +60,7 @@ test('ESP rediscovery follows nested missing headers in compiler order without b
  const sketchDir=path.join(workspace,'source/sketch'),libs=path.join(workspace,'libs');
  fs.mkdirSync(sketchDir,{recursive:true});
  fs.writeFileSync(path.join(sketchDir,'sketch.ino'),'#include <Sensor.h>\nvoid setup(){}\nvoid loop(){}\n');
+ fs.writeFileSync(path.join(sketchDir,'member.cpp'),'void example(){}\n');
  for(const name of ['Sensor','Wire']){
   const dir=path.join(libs,name);
   fs.mkdirSync(dir,{recursive:true});
@@ -69,7 +70,7 @@ test('ESP rediscovery follows nested missing headers in compiler order without b
  fs.writeFileSync(path.join(sensor,'Private.h'),'#ifndef LOCAL_H\n#define LOCAL_H\n#include <Wire.h>\n#endif\n');
  for(const name of ['a','b','c','d'])fs.writeFileSync(path.join(sensor,name+'.cpp'),
   '#include "Sensor.h"\n'+(name==='a'?'#include "Private.h"\n':''));
- const c={workspace,workspaceRoot:path.dirname(workspace),sketchDir,sysroot:workspace,jobs:4,discoveryCompileReference:true,discoveryPreprocessReference:true};
+ const c={workspace,workspaceRoot:path.dirname(workspace),sketchDir,sysroot:workspace,jobs:5,discoveryCompileReference:true,discoveryPreprocessReference:true};
  const p={'build.arch':'esp32','build.core.path':workspace,'build.variant.path':workspace,'compiler.cpp.flags':'-Os',
   'recipe.cpp.o.pattern':'"'+process.execPath+'" -Os -c -MMD {includes} "{source_file}" -o "{object_file}"'};
  const index=buildIndex([{dir:libs,location:'user'}]),calls=[];
@@ -89,7 +90,7 @@ test('ESP rediscovery follows nested missing headers in compiler order without b
   const d=await discover(c,p,index);
   assert.deepEqual(d.selected.map(l=>l.name),['Sensor','Wire']);
   assert.equal(d.timings.deferredByIncludeHint,3);
-  assert.deepEqual(calls.map(c=>c[0]),['sketch.ino.cpp','sketch.ino.cpp','a.cpp','a.cpp','b.cpp','c.cpp','d.cpp']);
+  assert.deepEqual(calls.map(c=>c[0]),['sketch.ino.cpp','sketch.ino.cpp','member.cpp','a.cpp','a.cpp','b.cpp','c.cpp','d.cpp']);
   assert(calls.every(c=>c[2]));
   const generated=path.join(workspace,'build/sketch/sketch.ino.cpp');
   const trace=sketchDiscovery(d,generated,workspace);
@@ -99,7 +100,15 @@ test('ESP rediscovery follows nested missing headers in compiler order without b
   const edited=await discover(c,p,index,replay);
   assert.equal(edited.timings.replayedSketchSelections,1);
   assert.deepEqual(edited.selected,d.selected);
-  assert.deepEqual(calls.map(c=>c[0]),['a.cpp','a.cpp','b.cpp','c.cpp','d.cpp']);
+  assert.deepEqual(calls.map(c=>c[0]),['member.cpp','a.cpp','a.cpp','b.cpp','c.cpp','d.cpp']);
+  calls.length=0;
+  const again=await discover(c,p,index,{...replay,verifiedProbes:edited.unitProbes});
+  assert.deepEqual(calls,[['a.cpp','Wire.h',true]],'only the missing-header probe is run again');
+  assert.deepEqual(again.selected,d.selected);
+  assert.equal(again.timings.skippedLibraryProbes,4);
+  assert.equal(again.timings.replayedProjectUnits,1);
+  assert.equal(again.unitProbes.size,5);
+  assert.equal(JSON.parse(JSON.stringify(again)).unitProbes,undefined);
   fs.writeFileSync(path.join(sensor,'Private.h'),'#pragma once\n');
   calls.length=0;
   const mismatch=await discover(c,p,index,{...replay,sketchPrefix:[{header:'Sensor.h',dir:wire}]});
@@ -181,6 +190,7 @@ test('header edit re-probes its consumers, never guesses changed sketch or prior
  const root=path.join(build,'sketch'),file=n=>path.join(root,n);
  fs.mkdirSync(file('src'),{recursive:true});
  for(const n of ['Sketch.h','src/Delay.h','Motor.cpp','Other.cpp'])fs.writeFileSync(file(n),'A');
+ const unchangedProjectUnits=(...args)=>projectReplay(...args)?.unchangedUnits??null;
  const prev=sketchSnapshot(root),source='void setup(){}\nvoid loop(){}\n';
  function rule(name,...deps){
   return {kind:'compile',output:file(name)+'.o',dependencyMetadata:{sha256:'dep'},
@@ -197,6 +207,26 @@ test('header edit re-probes its consumers, never guesses changed sketch or prior
  assert.equal(unchangedProjectUnits(state,current,source,{sha256:'other'}),null);
  const chosen={...state,d:{selected:[{install_dir:'chosen'}]}};
  assert.deepEqual(unchangedProjectUnits(chosen,current,source,index),new Set([file('sketch.ino.cpp')]));
+ const probes=chosen.d.unitProbes=new Map(),dirs=[core,root];
+ for(const [name,header] of [['Other.cpp','Sketch.h'],['Motor.cpp','src/Delay.h'],
+   ['../core/external.cpp','../unverified.h'],['../core/reads.cpp','src/Delay.h']]){
+  const unit={file:file(name)};
+  rememberProbe(probes,unit,{code:0,kind:'preprocess',positiveObservation:'compiler-H',
+   positiveIncludes:[file(header)]},dirs,build);
+ }
+ const {verifiedProbes}=projectReplay(chosen,current,source,index);
+ assert.deepEqual([...verifiedProbes.keys()],[file('Other.cpp')]);
+ const unit={file:file('Other.cpp')};
+ assert(matchingProbe(verifiedProbes,unit,dirs));
+ assert(!matchingProbe(verifiedProbes,unit,[root,core]));
+ assert(!matchingProbe(verifiedProbes,unit,[...dirs,build]));
+ assert(!matchingProbe(verifiedProbes,unit,[core]));
+ for(const code of [0,1]){
+  const invalid=new Map();
+  rememberProbe(invalid,unit,{code,kind:'compile',positiveObservation:'compiler-MMD-plus-complete-system-asset-proof',
+   positiveIncludes:code?[unit.file]:[file('Sketch.h')]},dirs,build);
+  assert.equal(invalid.size,0);
+ }
  const input=f=>({sketchTrace:{...sketchTrace,inputs:[f]}});
  for(const patch of [{official:true},{template:null},{source:source+' '},{memberNames:''},
    {lastReceipt:{...state.lastReceipt,assetProof:null}},input(path.join(build,'core-local','Arduino.h')),

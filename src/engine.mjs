@@ -9,7 +9,7 @@ import {avrProperties} from './avr-properties.mjs';
 import {esp32Properties} from './esp32-properties.mjs';
 import {isResourceExhaustion,attachFallbackAttempt} from './build-failures.mjs';
 import {observeNoOpTree,proveNoOp} from './noop.mjs';
-import {unchangedProjectUnits,sketchDiscovery} from './native/project-rediscovery.mjs';
+import {projectReplay,sketchDiscovery} from './native/project-rediscovery.mjs';
 import {sketchSnapshot,mirrorMembers} from './sketch-files.mjs';
 import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} from 'node:url';import {randomUUID} from 'node:crypto';
 import {read,write,sha,buildIndex} from './resolver.mjs';
@@ -140,11 +140,12 @@ export class BuildSession {
     if(bootResult)receipt.bootloaderPreparation={reused:bootResult.reused,sha256:bootResult.sha256};
     const indexAt=performance.now(),index=buildIndex([{dir:path.join(p['runtime.platform.path'],'libraries'),location:'platform'},{dir:c.userLibraries,location:'user'},...(c.collections??[]).map(dir=>({dir,location:'user'})),...(c.explicitLibraries??[]).map(dir=>({dir,location:'unmanaged',single:true}))]);if(index.diagnostics.length)throw new NeedsOfficial('Index diagnostics');receipt.phases.indexMs=performance.now()-indexAt;
     const rediscover=state&&sameAssets&&sameContext&&state.memberNames===names&&!sameMembers;
-    const unchangedUnits=rediscover&&frontendReplay&&!c.discoveryCompileReference&&!c.pchDiagnostics&&c.features.coldScheduling!==false
-     ?unchangedProjectUnits(state,members,source,index):null;
+    const replayPlan=rediscover&&frontendReplay&&!c.discoveryCompileReference&&!c.pchDiagnostics&&c.features.coldScheduling!==false
+     ?projectReplay(state,members,source,index):null;
+    const {unchangedUnits,verifiedProbes}=replayPlan??{};
     const deferCore=coreTransition||(canDeferCore&&sameContext&&sameAssets&&state.memberNames===names);
     receipt.deferredCoreAdmission=deferCore;
-    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{deferCore,unchangedUnits,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
+    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{deferCore,unchangedUnits,verifiedProbes,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
      provisionalIncludes=discovered.includes.join('\0');compilationDatabase(c,p,discovered,members);front=frontendObject(p,discovered.selected);buildPlan();coldFrontend(discovered);
      const sketch=plan.rules.find(r=>r.kind==='compile'&&r.inputs[0]===path.join(plan.build,'sketch/sketch.ino.cpp'));
      // PCH-dependent recipes keep the ordinary PCH-before-Sketch scheduler.

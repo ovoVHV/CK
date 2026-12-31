@@ -19,6 +19,7 @@ import {DiscoveryPool} from './native/discovery-pool.mjs';
 import {RequestLibraryPch} from './native/library-pch.mjs';
 import {nonInteractiveStdio} from './process-stdio.mjs';
 import {platformRecipeHash} from './targets.mjs';
+import {rememberProbe,matchingProbe} from './native/project-rediscovery.mjs';
 import {bootIdentity} from './native/session-boot.mjs';
 import {sketchSnapshot,mirrorMembers} from './sketch-files.mjs';
 import {libraryLinkage} from './native/library-linkage.mjs';
@@ -73,11 +74,18 @@ function compileEntry(c,p,file,base,out,dirs){
 }
 function preprocArgs(p,file,dirs){const row={...p,'recipe.preproc':p['recipe.cpp.o.pattern'].replace(p['compiler.cpp.flags'],p['compiler.cpp.flags']+' -w -x c++ -E -CC')};return recipe(row,'recipe.preproc',{includes:includeArgs(dirs),source_file:file,object_file:'nul'}).filter(a=>a!=='-MMD');}
 function searchDirectories(args,cwd){const expanded=responses(args.slice(1),cwd).expanded;const dirs=[];let prefix='';for(let i=0;i<expanded.length;i++){const a=expanded[i];if(a==='-iprefix')prefix=expanded[++i];else if(['-I','-isystem','-iquote','-idirafter'].includes(a))dirs.push(expanded[++i]);else if(['-iwithprefix','-iwithprefixbefore'].includes(a))dirs.push(path.join(prefix,expanded[++i]));else if(a.startsWith('-I'))dirs.push(a.slice(2));}return dirs;}
-export async function discover(c,p,index,{onSketchReady,deferCore=false,unchangedUnits=null,compileChanged=false,sketchPrefix=null,project=null}={}){const limit=c.jobs??8,workers=p['build.arch'].toLowerCase()==='esp32'&&c.features?.coldScheduling!==false?Math.min(limit,os.availableParallelism()):limit,started=performance.now(),snapshot=project?.members??sketchSnapshot(c.sketchDir),selected=[],includes=[p['build.core.path'],p['build.variant.path']],queue=[{file:initialSketch(c,snapshot,project?.source),extra:null},...snapshot.units.map(name=>({file:path.join(c.workspace,'build/sketch',name),extra:null,projectUnit:true}))],seen=new Set(queue.map(x=>x.file)),probes=[],decisions=[],compiledObjects=new Map(),pool=new DiscoveryPool(workers);let pos=0,sketchPreprocess=null;const captureFile=path.join(c.workspace,'graph','frontend','discovery-sketch.cpp');fs.mkdirSync(path.dirname(captureFile),{recursive:true});
+export async function discover(c,p,index,{onSketchReady,deferCore=false,unchangedUnits=null,verifiedProbes=null,compileChanged=false,sketchPrefix=null,project=null}={}){const limit=c.jobs??8,workers=p['build.arch'].toLowerCase()==='esp32'&&c.features?.coldScheduling!==false?Math.min(limit,os.availableParallelism()):limit,started=performance.now(),snapshot=project?.members??sketchSnapshot(c.sketchDir),selected=[],includes=[p['build.core.path'],p['build.variant.path']],queue=[{file:initialSketch(c,snapshot,project?.source),extra:null},...snapshot.units.map(name=>({file:path.join(c.workspace,'build/sketch',name),extra:null,projectUnit:true}))],seen=new Set(queue.map(x=>x.file)),probes=[],decisions=[],compiledObjects=new Map(),pool=new DiscoveryPool(workers);let pos=0,sketchPreprocess=null;const captureFile=path.join(c.workspace,'graph','frontend','discovery-sketch.cpp');fs.mkdirSync(path.dirname(captureFile),{recursive:true});
  const result={selected,includes,probes,decisions,indexSha256:index.sha256,timings:{workers}};
  // A search path change requires fresh probing of all later units.
  let skip=unchangedUnits?.has(queue[0].file)&&c.discoveryCompileReference===true?unchangedUnits:null;
  if(skip)result.timings.skippedProjectProbes=0;
+ // Live, request-local discovery results. Only the completed build can
+ // pass these to a subsequent member edit. Never trust an on-disk receipt.
+ const history=snapshot.units.length?new Map():null;
+ Object.defineProperty(result,'unitProbes',{value:history});
+ const directories=unit=>unit.extra?[...includes,unit.extra]:[...includes];
+ result.timings.skippedLibraryProbes=0;
+ result.timings.replayedProjectUnits=0;
  Object.defineProperty(result,'sketchPreprocess',{enumerable:false,writable:true,value:null});
  Object.defineProperty(result,'compiledObjects',{enumerable:false,writable:true,value:compiledObjects});
  const coreJobs=[],sketchJobs=[];
@@ -175,7 +183,9 @@ export async function discover(c,p,index,{onSketchReady,deferCore=false,unchange
   pending.catch(()=>{});earlyResults.set(identity,pending);earlyJobs.push(pending);
  }}
  const completed=await Promise.allSettled(batch.map(async unit=>{
-  const dirs=[...includes,...(unit.extra?[unit.extra]:[])];
+  const dirs=directories(unit);
+  const retained=skip&&optimized&&matchingProbe(verifiedProbes,unit,dirs);
+  if(retained)return {retained};
   // With no selected libraries and the sketch proven unchanged, a changed
   // member can discover headers in the same pass that produces its object.
   // Any later -I change invalidates it at normal scheduler admission.
@@ -230,7 +240,17 @@ export async function discover(c,p,index,{onSketchReady,deferCore=false,unchange
   const positives=eager?(r.code===0?observedDeps??readNativeDependencies(args[output+1].replace(/\.o$/,'.d'),c.sysroot,args[output+1]).map(f=>path.resolve(c.sysroot,f)):[]):compilerIncludes(r.stderrBytes,c.sysroot);
   const probe={unit:unit.file,kind:eager?'compile':'preprocess',argv:executed,...r,explicitSearchOrder:searchDirectories(args,c.sysroot),positiveIncludes:[...new Set(positives)],positiveObservation:eager?'compiler-MMD-plus-complete-system-asset-proof':'compiler-H',missingHeader:null};probes.push(probe);return probe;
  }));const failed=completed.find(r=>r.status==='rejected');if(failed)throw failed.reason;const results=completed.map(r=>r.value);if(earlyLibrary&&results.some(r=>r.code!==0))await Promise.allSettled(earlyJobs);let restart=false;
-  for(const probe of results){if(includes.join('\0')!==version)break;if(probe.code===0){
+  for(const probe of results){
+   if(includes.join('\0')!==version)break;
+   const unit=queue[pos];
+   if(probe.retained){
+    history.set(unit.file,probe.retained);
+    if(unit.projectUnit)result.timings.replayedProjectUnits++;
+    else result.timings.skippedLibraryProbes++;
+    pos++;continue;
+   }
+   if(probe.code===0){
+   if(pos>0&&history)rememberProbe(history,unit,probe,directories(unit),c.sysroot);
    if(pos===0&&onSketchReady){result.timings.sketchReadyMs=performance.now()-started;result.sketchPreprocess=sketchPreprocess?.includeOrder===includes.join('\0')?sketchPreprocess:null;
     // This candidate is speculative until the complete library closure has
     // been checked. The final planner rechecks its full command and inputs.
