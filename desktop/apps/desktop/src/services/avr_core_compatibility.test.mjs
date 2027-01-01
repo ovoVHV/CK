@@ -8,7 +8,8 @@ import { build } from 'esbuild';
 import * as Blockly from 'blockly';
 import { loadResourceModule } from './resource_test_loader.mjs';
 
-const repo = fileURLToPath(new URL('../../../../', import.meta.url));
+import { avrRealityRoot } from './avr_reality_root.mjs';
+const repo = fileURLToPath(avrRealityRoot);
 const evidenceDir = new URL('../config/avr-resource-evidence/', import.meta.url);
 const { resolveAvrResourceModel } = await loadResourceModule('./avr_resource_model.ts');
 const { analyzeProductionResolvedResources } = await loadResourceModule('./production_resource_analysis.ts');
