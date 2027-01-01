@@ -6,9 +6,9 @@
 
 CK 面向 Arduino 兼容硬件，把 Blockly 编辑、AI 编程、原生增量编译、上传、串口调试、库管理和工程恢复放在同一个 Windows 桌面应用中。
 
-当前源码版本：**V1.0.79**。原作者与维护者：**CKYAN（[@ovoVHV](https://github.com/ovoVHV)）**。
+当前源码版本：**V1.0.80**。原作者与维护者：**CKYAN（[@ovoVHV](https://github.com/ovoVHV)）**。
 
-[本版更新](docs/1.0.79-release-notes.txt)：CK AI 支持消息排队和插入、超长代码粘贴、16K–2M 上下文设置。修复 AI 扩展库间接引用已安装库时可能找不到头文件的问题，改进试编译诊断与重试。
+[本版更新](docs/1.0.80-release-notes.txt)：修复 Windows 下大型工程链接命令过长导致的编译失败，改进多文件工程的增量编译和 AVR、ESP32 的核心缓存复用。
 
 [下载安装包](https://ckswitch.site/download/) · [作者声明与署名方式](AUTHORS.md) · [源码构建](docs/BUILDING.md) · [AI 使用说明](docs/ai-assistant-guide.md) · [问题反馈](https://github.com/ovoVHV/CK/issues)
 
