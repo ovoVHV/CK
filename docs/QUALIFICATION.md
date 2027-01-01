@@ -18,3 +18,7 @@ V9.0 建立可构建、可测试的独立候选；不等同 V9.1 全部集成、
 V8-G 的五次最终样本和独立确认批次均保留，不能从其推断 V9 的 P95。当前 T1 范围及尚未覆盖的条件必须随预览和发布文档说明。
 
 跨会话 Core 缓存另用 `runtime/node.exe tests/restart-core-controller.mjs <engine.json> <FQBN>` 验收，分别传入与本机环境匹配的配置和板卡，例如 `arduino:avr:uno`、`esp32:esp32:esp32s3`。脚本在配置文件旁新建独立目录，不使用现有工程缓存。每次启动新控制器和 worker，依次验证拒绝导出、成功导出、新工程复用与相同路径关闭缓存对照、原工程改参重开、强制重编、等长篡改并还原时间戳、关闭缓存。对比同路径的交付文件与递归 Core 对象（AVR 只归一化 GCC 的 LTO 随机标识）。这里的时间包含控制器与 ACK，不包含桌面 UI、串口或上传，也不替代官方 clean 对照和多机 P95。
+
+追加 `--members` 可单测多文件工程，如 `runtime/node.exe tests/restart-core-controller.mjs <engine.json> esp32:esp32:esp32s3 --members`。两个不同工程使用完全相同的主程序与文件名，只改变 Value.h 的数值。必须恢复板卡核心、重新编译 src/Helper.cpp，固件必须随之变化，并与同路径强制重编的全部对象、交付文件一致。ESP32 再添加 src/Extra.h 时必须拒绝复用旧范围。
+
+桌面端 AVR 板卡资料复核：公开源码与本地 SDK 分开存放时，可设置 `CK_AVR_REALITY_ROOT` 为同时包含 scripts/Extract-*Reality.mjs、scripts/Extract-AvrCoreEvidence.mjs 与 packages 的 SDK 目录，未设置则沿用 desktop/。另设 `CK_AVR186_SOURCE_ROOT` 为独立的 1.8.6 SDK 根目录、`CK_AVR_REALITY_OUTPUT` 为实际 Uno 编译记录 JSON 后，运行 avr_core_compatibility 和各板卡 reality 测试。

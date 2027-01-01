@@ -4,15 +4,18 @@ import {sha} from './plan.mjs';
 
 // This is a second, narrower grant on a project-authenticated snapshot.
 // Retain the full host signature, FQBN, libraries, environment and asset tree.
-// ESP32 puts the sketch first on the search path. With any project members,
-// even a negative __has_include result could be project-specific.
+// ESP32 searches the sketch. Bind the exact sorted relative names to preserve
+// negative lookups (__has_include) and shadowing. Actual dependencies on a
+// sketch file are rejected by capture, regardless of its name or contents.
 export function sharedScope(c,before,context,names){
  const avr=c.fqbn.startsWith('arduino:avr:');
- if(!avr&&(!c.fqbn.startsWith('esp32:esp32:')||names!=='[]'))return null;
+ if(!avr&&(!c.fqbn.startsWith('esp32:esp32:')||typeof names!=='string'))return null;
  if(!before.roots?.length||!Number.isSafeInteger(c.sourceDateEpoch)||
     c.buildProperties?.length||c.collections?.length)return null;
- return sha(JSON.stringify(['shared-core-v1',context({...c,workspace:null,sketchDir:null}),
-  c.sysroot,c.sourceDateEpoch,before.sha256]));
+ const scope=['shared-core-v1',context({...c,workspace:null,sketchDir:null}),
+  c.sysroot,c.sourceDateEpoch,before.sha256];
+ if(!avr&&names!=='[]')scope.push(names);
+ return sha(JSON.stringify(scope));
 }
 
 export function sharedRuleCheck(c,before){

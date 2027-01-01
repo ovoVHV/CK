@@ -100,6 +100,28 @@ test('sketch search, response content, local dependencies and embedded paths res
  assert.equal(local.grant.stats.staged,false);
 });
 
+test('ESP32 shares only SDK Core with exactly matching project file names',async t=>{
+ const f=fixture(t,{sdk:true}),esp={fqbn:'esp32:esp32:esp32s3'};
+ const members=['Value.h','src/Helper.cpp','src/Helper.h'];
+ const fresh=names=>f.launch(esp,JSON.stringify(names),sha('fresh'));
+ const seed=f.launch(esp,JSON.stringify(members));
+ f.write(path.join(seed.sketchDir,'Value.h'),'#define VALUE 13');
+ seed.compile();assert(f.publish());
+ const other=fresh(members);
+ f.write(path.join(other.sketchDir,'Value.h'),'#define VALUE 23');
+ assert(other.grant.stats.shared);
+ assert((await other.grant.bind(other.plan)([other.r],proof)).has(other.r));
+ assert.deepEqual(readNativeDependencies(other.r.depfile,other.r.directory,other.r.output),[f.source,f.header]);
+ for(const names of [[],members.slice(1),['value.h',...members.slice(1)],
+  ['src/Value.h',...members.slice(1)],['Arduino.h',...members],[...members,'src/Extra.h']]){
+  assert.equal(fresh(names).grant.defer,false,JSON.stringify(names));
+ }
+ const local=fixture(t,{sdk:true}),a=local.launch(esp,JSON.stringify(members));
+ a.compile([local.write(path.join(a.sketchDir,'Value.h'),'#define VALUE 42')]);
+ assert.equal(a.grant.stats.staged,false);
+ assert.equal(local.publish(),false);
+});
+
 test('Windows SDK dependencies can use a lowercased GCC spelling but not an alias outside the manifest',
  {skip:process.platform!=='win32'},async t=>{
  const f=fixture(t,{sdk:true}),a=f.launch();

@@ -1,4 +1,4 @@
-// Run with the packaged Node: tests/restart-core-controller.mjs <engine.json> <FQBN>
+// Run with the packaged Node: tests/restart-core-controller.mjs <engine.json> <FQBN> [--members]
 // Each launch uses a new controller AND worker, with a desktop-shaped project key.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,22 +9,30 @@ import {digest} from '../src/protocol.mjs';
 import {formatBuildDiagnostics} from '../src/build-diagnostics.mjs';
 import {avrObjectStructure} from './avr-object-proof.mjs';
 
-const [configFile,fqbn]=process.argv.slice(2);
+const [configFile,fqbn,mode]=process.argv.slice(2);
+const multi=mode==='--members';
+assert(!mode||multi,'Unknown mode');
 assert(configFile&&fqbn,'Requires a local engine.json and FQBN');
 const cfg=JSON.parse(fs.readFileSync(configFile,'utf8').replace(/^\uFEFF/,''));
 const project=digest('reopen:'+fqbn),avr=fqbn.startsWith('arduino:avr:');
 const root=fs.mkdtempSync(path.join(path.dirname(path.resolve(configFile)),'reopen-'));
 const cache=path.join(root,'cache'),file=path.join(cache,project+'.core');
 const launch=()=>fs.mkdtempSync(path.join(root,'s'));
-async function run(id,value,{session=launch(),ack=true,enabled=true,owner=project,...options}={}){
- const source='#include <Wire.h>\nvoid setup(){ Wire.begin(); }\nvoid loop(){ Wire.beginTransmission(11); Wire.write('+value+'); Wire.endTransmission(); delay(41); }\n';
+async function run(id,value,{session=launch(),ack=true,enabled=true,owner=project,extra=false,...options}={}){
+ const projectFiles=multi?Object.entries({
+  'Value.h':'#pragma once\n#define VALUE '+value+'\n',
+  'src/Helper.h':'#pragma once\nint helper();\n',
+  'src/Helper.cpp':'#include "Helper.h"\n#include "../Value.h"\nint helper(){return VALUE;}\n',
+  ...(extra?{'src/Extra.h':'#define EXTRA 19\n'}:{})
+ }).map(([name,code])=>({name,hex:Buffer.from(code).toString('hex')})):[];
+ const source=(multi?'#include "src/Helper.h"\n':'')+'#include <Wire.h>\nvoid setup(){ Wire.begin(); }\nvoid loop(){ Wire.beginTransmission(11); Wire.write('+(multi?'helper()':value)+'); Wire.endTransmission(); delay(41); }\n';
  const paths={...cfg.paths,workspaceRoot:path.join(session,'sessions'),evidenceRoot:path.join(root,'evidence',id)};
  if(enabled)paths.restartCoreRoot=cache;else delete paths.restartCoreRoot;
  const workspace=path.join(paths.workspaceRoot,owner),sourceSha256=digest(source);
  const start=performance.now(),ctrl=new BuildController(validateConfig({...cfg,paths}));
  try{
   const r=await ctrl.submit({protocolVersion:1,source,request:{requestId:id,fqbn,sourceSha256,workspace,sysroot:paths.sysroot,
-   sketchDir:path.join(workspace,'source/sketch'),libraries:[],buildSignature:digest(fqbn),...options}});
+   sketchDir:path.join(workspace,'source/sketch'),libraries:[],projectFiles,buildSignature:digest(fqbn),...options}});
   assert.equal(r.success,true,JSON.stringify(r.error));
   assert(!r.pendingCore);
   assert(!r.graphReuse.hit&&!r.linkHistory.hit&&r.counts.Linker===1);
@@ -37,11 +45,37 @@ async function run(id,value,{session=launch(),ack=true,enabled=true,owner=projec
    const bytes=fs.readFileSync(path.join(folder,f));
    return [f,avr?digest(JSON.stringify(avrObjectStructure(bytes))):digest(bytes)];
   }));
-  return {r,artifacts,core};
+  const objects=Object.fromEntries(r.objects.map(o=>[path.relative(workspace,o.file),avr?digest(JSON.stringify(avrObjectStructure(fs.readFileSync(o.file)))):o.sha256]));
+  return {r,artifacts,core,objects};
  }finally{await ctrl.close();}
 }
 
-try{
+async function checkMembers(){
+ // Change only a real header value, keeping the main sketch byte-identical.
+ const seed=await run('seed',13);
+ assert(seed.r.restartCore.staged&&fs.existsSync(file));
+ const owner=digest('another-folder:'+fqbn),session=launch();
+ const hit=await run('changed',23,{owner,session});
+ assert(hit.r.restartCore.shared&&hit.r.restartCore.hit);
+ assert.equal(hit.r.restartCore.objects,Object.keys(seed.core).length);
+ const image=avr?'sketch.ino.hex':'sketch.ino.bin';
+ assert(seed.artifacts[image]&&hit.artifacts[image]);
+ assert.notEqual(seed.artifacts[image],hit.artifacts[image]);
+ const helper=Object.keys(hit.objects).find(name=>name.endsWith('Helper.cpp.o'));
+ assert(helper&&seed.objects[helper]!==hit.objects[helper]);
+ const clean=await run('clean',23,{owner,session,forceClean:true});
+ assert.equal(hit.r.counts.CompileGCC+hit.r.restartCore.objects,clean.r.counts.CompileGCC);
+ assert.deepEqual(hit.objects,clean.objects);
+ assert.deepEqual(hit.artifacts,clean.artifacts);
+ if(!avr){
+  const added=await run('added',23,{owner:digest('added:'+fqbn),extra:true});
+  assert.equal(added.r.restartCore.objects,0);
+  assert.equal(added.r.counts.CompileGCC,clean.r.counts.CompileGCC);
+ }
+ console.log('PASS',fqbn,'multi-file',Object.keys(hit.objects).length,'objects,',Object.keys(hit.artifacts).length,'artifacts');
+}
+
+async function checkReopen(){
  const refused=await run('reject',11,{ack:false});
  assert(refused.r.restartCore.staged&&!fs.existsSync(file));
  const seed=await run('seed',12);
@@ -75,4 +109,8 @@ try{
  assert.equal(off.r.restartCore,undefined);
  assert.deepEqual(off.artifacts,clean.artifacts);
  console.log('PASS',fqbn,Object.keys(hit.core).length,'Core objects,',Object.keys(hit.artifacts).length,'artifacts');
+}
+
+try{
+ if(multi)await checkMembers();else await checkReopen();
 }finally{fs.rmSync(root,{recursive:true,force:true});}
