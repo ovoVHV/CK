@@ -55,48 +55,77 @@ fn enumerate(roots:&[PathBuf],workers:usize)->(Vec<Value>,Files){
   Piece::Subtree(_)=>{let(_,mut r,f)=chunks.next().unwrap();let offset=rows.len();rows.append(&mut r);files.extend(f.into_iter().map(|(i,p,n)|(i+offset,p,n)));}
  }}(rows,files)
 }
-fn scan(config:&Value)->Value{let mode=config["mode"].as_str().unwrap_or("rust").to_owned();let workers=config["workers"].as_u64().unwrap_or(1) as usize;assert!((1..=8).contains(&workers));let buffer=config["bufferBytes"].as_u64().unwrap_or(1048576) as usize;let start=Instant::now();let roots:Vec<PathBuf>=config["roots"].as_array().unwrap().iter().map(|v|PathBuf::from(v.as_str().unwrap())).collect();let(mut rows,mut files)=enumerate(&roots,workers);let enumeration=start.elapsed().as_secs_f64()*1000.0;
+// A grant exists only while the repeat request owns the very file it hashed.
+// FILE_SHARE_READ excludes writers and delete/replace. Always enumerate the
+// namespace again and compare the fresh handle as well as the held handle.
+struct Grant { file: File, identity: Identity, digest: String }
+type Grants=std::collections::HashMap<PathBuf,Grant>;
+fn scan(config:&Value,capture:Option<&mut Grants>,reuse:Option<Arc<Grants>>)->Value{let mode=config["mode"].as_str().unwrap_or("rust").to_owned();let workers=config["workers"].as_u64().unwrap_or(1) as usize;assert!((1..=8).contains(&workers));let buffer=config["bufferBytes"].as_u64().unwrap_or(1048576) as usize;let start=Instant::now();let roots:Vec<PathBuf>=config["roots"].as_array().unwrap().iter().map(|v|PathBuf::from(v.as_str().unwrap())).collect();let(mut rows,mut files)=enumerate(&roots,workers);let enumeration=start.elapsed().as_secs_f64()*1000.0;
  if config["sizeGrouped"].as_bool().unwrap_or(false){files.sort_by_key(|x|std::cmp::Reverse(x.2));}
 
+ let pin_roots:Vec<PathBuf>=config["pinRoots"].as_array().into_iter().flatten()
+  .filter_map(Value::as_str).map(PathBuf::from).filter(|p|roots.contains(p)).collect();
+ // Only large installed tools, never general user inputs. Leave small sets
+ // on the ordinary scan path. Cap the number of simultaneous read leases.
+ let mut pins=std::collections::HashSet::new();
+ if capture.is_some()&&files.iter().map(|x|x.2).sum::<u64>()>=512*1024*1024 {
+  for (row,file,size) in &files {
+   if *size>=1024*1024 && pin_roots.iter().any(|root|file.starts_with(root)){pins.insert(*row);}
+   if pins.len()==512{break;}
+  }
+ }
+ let pins=Arc::new(pins);
  let open_workers=config["openWorkers"].as_u64().unwrap_or(0) as usize;assert!(open_workers<=16);
  let total_bytes:u64=files.iter().map(|x|x.2).sum();let count=files.len();let files=Arc::new(files);let cursor=Arc::new(AtomicUsize::new(0));
  // Only handle acquisition is decoupled. Content reading and SHA-256 remain
  // bounded by workers; no data/identity is reused from a previous request.
  let (sender,receiver)=std::sync::mpsc::sync_channel::<Opened>(workers*2);
  let receiver=Arc::new(Mutex::new(receiver));let mut openers=Vec::new();
- for _ in 0..open_workers{let files=files.clone();let cursor=cursor.clone();let sender=sender.clone();openers.push(std::thread::spawn(move||{
+ for _ in 0..open_workers{let files=files.clone();let cursor=cursor.clone();let sender=sender.clone();let pins=pins.clone();openers.push(std::thread::spawn(move||{
   loop{let n=cursor.fetch_add(1,Ordering::Relaxed);if n>=files.len(){break;}let (row,p,sz)=&files[n];
-   let opened=open_file(*row,p,*sz);if sender.send(opened).is_err(){break;}
+   let opened=open_file(*row,p,*sz,pins.contains(row));if sender.send(opened).is_err(){break;}
   }
  }));}drop(sender);
- let mut joins=Vec::new();for _ in 0..workers{let files=files.clone();let cursor=cursor.clone();let receiver=receiver.clone();let mode=mode.clone();joins.push(std::thread::spawn(move||{
-  let mut buf=vec![0u8;buffer];let cng=if mode=="cng"{Some(Cng::new())}else{None};let mut measures=[0f64;5];let mut slow_opens:Vec<(f64,String)>=Vec::new();let mut results=Vec::new();
+ let mut joins=Vec::new();for _ in 0..workers{let files=files.clone();let cursor=cursor.clone();let receiver=receiver.clone();let mode=mode.clone();let pins=pins.clone();let reuse=reuse.clone();joins.push(std::thread::spawn(move||{
+  let mut buf=vec![0u8;buffer];let cng=if mode=="cng"{Some(Cng::new())}else{None};let mut measures=[0f64;5];let mut slow_opens:Vec<(f64,String)>=Vec::new();let mut results=Vec::new();let mut grants=Grants::new();let mut reused=0u64;
   loop{
    let opened=if open_workers>0{let next=receiver.lock().unwrap().recv();match next{Ok(v)=>v,Err(_)=>break}}
-    else{let n=cursor.fetch_add(1,Ordering::Relaxed);if n>=files.len(){break;}let (row,p,sz)=&files[n];open_file(*row,p,*sz)};
-   let Opened{row,path:p,mut file,before,open_ms,identity_ms}=opened;
+    else{let n=cursor.fetch_add(1,Ordering::Relaxed);if n>=files.len(){break;}let (row,p,sz)=&files[n];open_file(*row,p,*sz,pins.contains(row))};
+   let Opened{row,path:p,mut file,before,open_ms,identity_ms,pinned}=opened;
    measures[0]+=open_ms;measures[1]+=identity_ms;
    if open_ms>=10.0{slow_opens.push((open_ms,p.to_string_lossy().into_owned()));slow_opens.sort_by(|a,b|b.0.total_cmp(&a.0));slow_opens.truncate(10);}
+   if let Some(grant)=reuse.as_ref().and_then(|map|map.get(&p)){
+    assert_eq!(grant.identity,before,"Pinned path changed");
+    assert_eq!(identity(&grant.file),before,"Pinned input changed");
+    reused+=before.size as u64;
+    results.push((row,before.size,grant.digest.clone()));
+    continue;
+   }
    let mut hash=Sha256::new();let mut size=0;loop{let t=Instant::now();let n=file.read(&mut buf).unwrap();measures[2]+=t.elapsed().as_secs_f64()*1000.0;if n==0{break;}size+=n as i64;let t=Instant::now();if let Some(ref c)=cng{c.update(&buf[..n]);}else{hash.update(&buf[..n]);}measures[3]+=t.elapsed().as_secs_f64()*1000.0;}
    let digest=if let Some(ref c)=cng{c.finish()}else{hash.finalize().to_vec()};let t=Instant::now();assert_eq!(before,identity(&file),"Input changed while queued or reading {}",p.display());assert_eq!(size,before.size);measures[1]+=t.elapsed().as_secs_f64()*1000.0;
-   let t=Instant::now();drop(file);measures[4]+=t.elapsed().as_secs_f64()*1000.0;results.push((row,size,hex(&digest)));
-  }(measures,slow_opens,results)
+   let t=Instant::now();let digest=hex(&digest);
+   if pinned { grants.insert(p,Grant{file,identity:before,digest:digest.clone()}); } else {drop(file);}
+   measures[4]+=t.elapsed().as_secs_f64()*1000.0;results.push((row,size,digest));
+  }(measures,slow_opens,results,grants,reused)
  }));}drop(receiver);
  // Reader panic drops its receiver reference; if all readers fail, blocked
  // senders wake with an error. Never publish a partial proof on any failure.
  let mut metrics=[0f64;5];let mut slow_opens=Vec::new();let mut completed=0;let mut failed=false;
- for j in joins{match j.join(){Ok((v,slow,results))=>{for i in 0..5{metrics[i]+=v[i];}slow_opens.extend(slow);for (i,size,digest) in results{rows[i][2]=json!(size);rows[i][3]=json!(digest);completed+=1;}},Err(_)=>failed=true}}
+ let mut capture=capture;let mut pinned_bytes=0;let mut reused_bytes=0;
+ for j in joins{match j.join(){Ok((v,slow,results,grants,reused))=>{
+  if let Some(map)=capture.as_mut(){pinned_bytes+=grants.values().map(|g|g.identity.size as u64).sum::<u64>();map.extend(grants);}
+  reused_bytes+=reused;for i in 0..5{metrics[i]+=v[i];}slow_opens.extend(slow);for (i,size,digest) in results{rows[i][2]=json!(size);rows[i][3]=json!(digest);completed+=1;}},Err(_)=>failed=true}}
  for j in openers{if j.join().is_err(){failed=true;}}
  assert!(!failed,"Asset worker failed");assert_eq!(completed,count,"Incomplete asset proof");
  slow_opens.sort_by(|a,b|b.0.total_cmp(&a.0));slow_opens.truncate(10);let elapsed=start.elapsed().as_secs_f64()*1000.0;
- let result=json!({"roots":roots,"rows":rows,"files":count,"bytes":total_bytes,"elapsedMs":elapsed,"mode":mode,"workers":workers,"openWorkers":open_workers,"maxOpenHandles":if open_workers>0{open_workers+workers*3}else{workers},"bufferBytes":buffer,"shaCpuFeature":std::is_x86_feature_detected!("sha"),"metrics":{"enumerationMs":enumeration,"openSumMs":metrics[0],"metadataSumMs":metrics[1],"readSumMs":metrics[2],"hashSumMs":metrics[3],"closeSumMs":metrics[4],"slowOpenSamples":slow_opens.into_iter().map(|(ms,file)|json!({"file":file,"openMs":ms})).collect::<Vec<_>>()},"coldCacheProven":false});
+ let result=json!({"roots":roots,"rows":rows,"files":count,"bytes":total_bytes,"elapsedMs":elapsed,"mode":mode,"workers":workers,"openWorkers":open_workers,"maxOpenHandles":(if open_workers>0{open_workers+workers*3}else{workers})+pins.len()+reuse.as_ref().map_or(0,|x|x.len()),"pinnedBytes":pinned_bytes,"reusedBytes":reused_bytes,"hashedBytes":total_bytes-reused_bytes,"bufferBytes":buffer,"shaCpuFeature":std::is_x86_feature_detected!("sha"),"metrics":{"enumerationMs":enumeration,"openSumMs":metrics[0],"metadataSumMs":metrics[1],"readSumMs":metrics[2],"hashSumMs":metrics[3],"closeSumMs":metrics[4],"slowOpenSamples":slow_opens.into_iter().map(|(ms,file)|json!({"file":file,"openMs":ms})).collect::<Vec<_>>()},"coldCacheProven":false});
  result
 }
 
 // Identical representation to JSON.stringify([roots, rows]) in the normal
 // validator. This protocol transports proofs, never cached content results.
-fn compact_scan(config:&Value)->Value{
- let mut result=scan(config);
+fn compact_scan(config:&Value,capture:Option<&mut Grants>,reuse:Option<Arc<Grants>>)->Value{
+ let mut result=scan(config,capture,reuse);
  let rows=result.as_object_mut().unwrap().remove("rows").unwrap();
  let members:Vec<_>=rows.as_array().unwrap().iter().map(|r|&r.as_array().unwrap()[..2]).collect();
  result["sha256"]=json!(hex(&Sha256::digest(serde_json::to_vec(&(&result["roots"],&rows)).unwrap())));
@@ -107,19 +136,19 @@ fn main(){
  let args:Vec<_>=std::env::args().collect();
  if args.get(1).map(String::as_str)==Some("--rows-v1"){
   let config:Value=serde_json::from_reader(std::io::stdin().lock()).unwrap();
-  serde_json::to_writer(std::io::BufWriter::new(std::io::stdout().lock()),&scan(&config)).unwrap();
+  serde_json::to_writer(std::io::BufWriter::new(std::io::stdout().lock()),&scan(&config,None,None)).unwrap();
  }else if args.get(1).map(String::as_str)==Some("--summary-v1"){
   let config:Value=serde_json::from_reader(std::io::stdin().lock()).unwrap();
-  serde_json::to_writer(std::io::stdout().lock(),&compact_scan(&config)).unwrap();
+  serde_json::to_writer(std::io::stdout().lock(),&compact_scan(&config,None,None)).unwrap();
  }else if args.get(1).map(String::as_str)==Some("--verify-repeat-v1"){
   let input:Value=serde_json::from_reader(std::io::stdin().lock()).unwrap();
   let mut config=input["validation"].clone();config["roots"]=input["inputs"].clone();
-  let before=compact_scan(&config);
+  let mut grants=Grants::new();let before=compact_scan(&config,Some(&mut grants),None);
   let result=if before["sha256"]!=input["inputIdentity"]{json!({"hit":false,"reason":"inputs"})}else{
    config["roots"]=input["outputs"].clone();
-   let output=compact_scan(&config);
+   let output=compact_scan(&config,None,None);
    if output["sha256"]!=input["outputIdentity"]{json!({"hit":false,"reason":"outputs"})}else{
-    config["roots"]=input["inputs"].clone();let after=compact_scan(&config);
+    config["roots"]=input["inputs"].clone();let after=compact_scan(&config,None,Some(Arc::new(grants)));
     assert_eq!(before["sha256"],after["sha256"],"Input changed during full repeat verification");
     json!({"hit":true,"before":before,"output":output,"after":after})
    }
@@ -127,13 +156,15 @@ fn main(){
   serde_json::to_writer(std::io::stdout().lock(),&result).unwrap();
  }else{
   let config:Value=serde_json::from_slice(&fs::read(&args[1]).unwrap()).unwrap();
-  let result=scan(&config);fs::write(&args[2],serde_json::to_vec(&result).unwrap()).unwrap();
+  let result=scan(&config,None,None);fs::write(&args[2],serde_json::to_vec(&result).unwrap()).unwrap();
  }
 }
-struct Opened{row:usize,path:PathBuf,file:File,before:Identity,open_ms:f64,identity_ms:f64}
-fn open_file(row:usize,p:&Path,size:u64)->Opened{
+struct Opened{row:usize,path:PathBuf,file:File,before:Identity,open_ms:f64,identity_ms:f64,pinned:bool}
+fn open_file(row:usize,p:&Path,size:u64,pin:bool)->Opened{
  let hint=if size>=1024*1024 {FILE_FLAG_RANDOM_ACCESS}else{FILE_FLAG_SEQUENTIAL_SCAN};
- let t=Instant::now();let file=OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT|hint).open(p).unwrap();let open_ms=t.elapsed().as_secs_f64()*1000.0;
+ let t=Instant::now();let mut options=OpenOptions::new();options.read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT|hint);
+ let secure=if pin{options.clone().share_mode(FILE_SHARE_READ).open(p).ok()}else{None};
+ let pinned=secure.is_some();let file=secure.unwrap_or_else(||options.open(p).unwrap());let open_ms=t.elapsed().as_secs_f64()*1000.0;
  let t=Instant::now();let before=identity(&file);let identity_ms=t.elapsed().as_secs_f64()*1000.0;
- Opened{row,path:p.to_path_buf(),file,before,open_ms,identity_ms}
+ Opened{row,path:p.to_path_buf(),file,before,open_ms,identity_ms,pinned}
 }

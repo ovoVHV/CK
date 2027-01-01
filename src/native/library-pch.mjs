@@ -37,18 +37,40 @@ export function acceptsLibraryPchGrant(grant,canonical,actual,cwd){
  const g=grants.get(grant);return !!g&&g.canonical===identity(canonical,cwd)&&g.actual===identity(actual,cwd);
 }
 
-// Consume only the post-compiler header hashes from this live invocation.
+// Consume only the post-compiler snapshot from this live invocation.
 // The scheduler independently rechecks every input before admitting its object.
 export function takeLibraryPchInputProofs(grant,canonical,actual,cwd){
  const g=grants.get(grant);
  if(!g||!acceptsLibraryPchGrant(grant,canonical,actual,cwd))return null;
- grants.delete(grant);return g.inputs;
+ grants.delete(grant);return g;
 }
 
 // Only a repeated, unconditional first include with its own include guard is
 // eligible. The wrapper includes the ORIGINAL header by absolute path; source
 // and header search directories never move. No PCH is restored from disk.
 export class RequestLibraryPch {
+ #batches=new WeakMap();
+ // Consumers queued in the same turn share one post-compile content check.
+ // Seal the list before waiting; later submissions always start a new check.
+ // No worker slot is held at this barrier, even when the group exceeds the pool.
+ #checkBatch(p,job){
+  let batch=this.#batches.get(p);
+  if(!batch){
+   const jobs=[];
+   const checked=Promise.resolve().then(async()=>{
+    this.#batches.delete(p);
+    const done=await Promise.allSettled(jobs);
+    if(!done.some(x=>x.status==='fulfilled'&&x.value.code===0))return;
+    const proofAt=performance.now();
+    if(!p.proofs.every(x=>proof(x.file).sha256===x.sha256))throw Error('Request PCH input/output changed');
+    p.row.proofMs=(p.row.proofMs??0)+performance.now()-proofAt;
+    p.row.proofBatches=(p.row.proofBatches??0)+1;
+   });
+   batch={jobs,checked};this.#batches.set(p,batch);
+  }
+  batch.jobs.push(job);
+  return batch.checked;
+ }
  constructor(c,pool,run,searchDirectories){this.c=c;this.pool=pool;this.run=run;this.searchDirectories=searchDirectories;this.groups=new Map();this.rows=[];this.files=[];this.next=0;}
  prepare(entries,observedHeaders=null){
   const groups=new Map(),plans=new Map();
@@ -89,18 +111,27 @@ export class RequestLibraryPch {
  async compile(plan,args,cwd,priority=0){
   const p=await plan;if(!p)return {result:await this.pool.run(priority,()=>this.run(args,cwd)),actual:args,grant:null};
   const actual=[...args,'-include',p.wrapper];
-  const result=await this.pool.run(priority,()=>this.run(actual,cwd));
+  const job=this.pool.run(priority,()=>this.run(actual,cwd));
+  // Bind this compiler's outputs immediately, while the rest of the
+  // group is still running. Only release the grant after both checks.
+  const [captured]=await Promise.all([
+   job.then(result=>this.#capture(p,args,cwd,actual,result)),
+   this.#checkBatch(p,job)
+  ]);
+  return captured;
+ }
+ #capture(p,args,cwd,actual,result){
   if(result.code!==0)return {result,actual,grant:null};
-  const proofAt=performance.now();
-  if(!p.proofs.every(x=>proof(x.file).sha256===x.sha256))throw Error('Request PCH input/output changed');
-  p.row.proofMs=(p.row.proofMs??0)+performance.now()-proofAt;
   const output=args[args.indexOf('-o')+1],depfile=output.replace(/\.o$/,'.d');
   const dependencies=[...new Set([...readNativeDependencies(depfile,cwd,output).map(f=>path.resolve(cwd,f)),...p.deps])].filter(f=>f!==p.wrapper&&f!==p.gch);
   // GCC omits the PCH closure from -MMD. Bind its compiler-observed full -MD
   // closure into the ordinary dependency file before observing this object.
   // The disposable wrapper has no content beyond the original absolute include.
   fs.writeFileSync(depfile,nativeDependencyTarget(output)+': '+dependencies.map(nativeDependencyTarget).join(' \\\n ' )+'\n');
-  const grant={};grants.set(grant,{canonical:identity(args,cwd),actual:identity(actual,cwd),inputs:new Map(p.proofs.slice(2).map(x=>[x.file,x.sha256]))});
+  const inputs=new Map(p.proofs.slice(2).map(x=>[x.file,x.sha256]));
+  for(const file of dependencies)if(!inputs.has(file))inputs.set(file,proof(file).sha256);
+  const grant={};
+  grants.set(grant,{canonical:identity(args,cwd),actual:identity(actual,cwd),object:proof(output),metadata:proof(depfile),inputs});
   p.row.compiled=(p.row.compiled??0)+1;return {result,actual,grant};
  }
  async close(){await Promise.allSettled(this.groups.values());for(const file of this.files){checkedBuildPath(this.c,file);if(fs.existsSync(file))fs.unlinkSync(file);}const dir=checkedBuildPath(this.c,path.join(this.c.workspace,'build','.pch'));if(fs.existsSync(dir)&&fs.readdirSync(dir).length===0)fs.rmdirSync(dir);}

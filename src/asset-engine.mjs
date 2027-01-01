@@ -42,8 +42,8 @@ export function outputSummary(roots,validation){
   child.stdin.on('error',()=>{});child.stdin.end(input);
  });
 }
-export function verifyRepeat(inputs,outputs,inputIdentity,outputIdentity,validation){
- const req={inputs:inputs.map(p=>path.resolve(p)),outputs:outputs.map(p=>path.resolve(p)),inputIdentity,outputIdentity,validation};
+export function verifyRepeat(inputs,outputs,inputIdentity,outputIdentity,validation,pinRoots=[]){
+ const req={inputs:inputs.map(p=>path.resolve(p)),outputs:outputs.map(p=>path.resolve(p)),inputIdentity,outputIdentity,validation:{...validation,pinRoots:pinRoots.map(p=>path.resolve(p))}};
  const r=spawnSync(path.join(packageRoot,'bin/assets.exe'),['--verify-repeat-v1'],{input:JSON.stringify(req),encoding:'utf8',windowsHide:true,maxBuffer:1024*1024});
  // An absent or damaged intermediate is recoverable by the ordinary scheduler;
  // failure here is never authority to reuse anything.

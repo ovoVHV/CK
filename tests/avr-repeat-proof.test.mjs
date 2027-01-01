@@ -28,3 +28,36 @@ test('bundled repeat rereads contents and both namespaces with the ordinary proo
  fs.rmdirSync(candidate);fs.writeFileSync(artifact,'0002');assert.equal(scan(),null);
  fs.writeFileSync(artifact,'0001');assert.ok(scan());
 });
+
+test('only live read leases cover the second pass, not prior calls or open writers',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ck-lease-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const tools=path.join(dir,'tools'),user=path.join(dir,'library'),out=path.join(dir,'build');
+ for(const d of [tools,user,out])fs.mkdirSync(d);
+ // Exercise the large-toolchain threshold with 8 MiB of physical storage.
+ const sdk=path.join(tools,'sdk.a'),lib=path.join(user,'user.a');
+ const n=8*1024*1024;
+ fs.writeFileSync(sdk,Buffer.alloc(n,7));
+ for(let k=1;k<64;k++)fs.linkSync(sdk,path.join(tools,k+'.a'));
+ fs.writeFileSync(lib,Buffer.alloc(n,9));
+ fs.writeFileSync(path.join(out,'firmware.bin'),'firmware');
+ const inputs=[tools,user],v={mode:'rust',workers:4,openWorkers:4,sizeGrouped:true,bufferBytes:262144};
+ const i=validateSummary(inputs,v),o=validateSummary([out],v);
+ const scan=()=>verifyRepeat(inputs,[out],i.sha256,o.sha256,v,[tools]);
+ const ok=scan();
+ assert.equal(ok.before.hashedBytes,65*n);
+ assert.equal(ok.before.pinnedBytes,64*n);
+ assert.equal(ok.after.reusedBytes,64*n);
+ assert.equal(ok.after.hashedBytes,n);
+ assert.equal(ok.after.sha256,i.sha256);
+ const writer=fs.openSync(sdk,'r+');
+ try{
+  const busy=scan();
+  assert.equal(busy.after.reusedBytes,0);
+  assert.equal(busy.after.hashedBytes,65*n);
+  const stamp=fs.statSync(sdk).mtime;
+  fs.writeSync(writer,Buffer.from([42]),0,1,0);
+  fs.futimesSync(writer,stamp,stamp);
+ }finally{fs.closeSync(writer);}
+ assert.equal(scan(),null);
+});

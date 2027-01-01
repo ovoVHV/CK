@@ -90,6 +90,7 @@ test('ESP rediscovery follows nested missing headers in compiler order without b
   const d=await discover(c,p,index);
   assert.deepEqual(d.selected.map(l=>l.name),['Sensor','Wire']);
   assert.equal(d.timings.deferredByIncludeHint,3);
+  assert.equal(d.timings.deferredByProjectBoundary,4);
   assert.deepEqual(calls.map(c=>c[0]),['sketch.ino.cpp','sketch.ino.cpp','member.cpp','a.cpp','a.cpp','b.cpp','c.cpp','d.cpp']);
   assert(calls.every(c=>c[2]));
   const generated=path.join(workspace,'build/sketch/sketch.ino.cpp');
@@ -189,6 +190,19 @@ test('discovery bounds the prefix at the first potential missing library without
  assert.equal(fresh()(units.map(x=>({...x,projectUnit:true,base:null})),[]),2);
  fs.writeFileSync(path.join(src,'Wire.h'),'');
  assert.equal(fresh()(units,[]),4);
+});
+test('late transitive dependencies fence a bulk queue without selecting inactive headers',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ck-wide-'));
+ t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const units=Array.from({length:48},(_,i)=>({file:path.join(dir,i+'.c'),base:dir}));
+ for(const u of units)fs.writeFileSync(u.file,'#include "common.h"\n');
+ fs.writeFileSync(path.join(dir,'common.h'),'#if 0\n#include <Never.h>\n#endif\n');
+ fs.writeFileSync(units[39].file,'#include "adapter.h"\n');
+ fs.writeFileSync(path.join(dir,'adapter.h'),'#ifdef CONFIG_USE_SENSOR\n#include <Sensor.h>\n#endif\n');
+ const hint=discoveryFrontier({libraries:[{headers:['Never.h','Sensor.h']}]},dir);
+ assert.equal(hint(units,[]),40);
+ const lib=path.join(dir,'lib');fs.mkdirSync(lib);fs.writeFileSync(path.join(lib,'Sensor.h'),'');
+ assert.equal(hint(units,[lib]),48);
 });
 test('project hints adapt to search order, including unrelated libraries and shadowing',t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ck-multi-order-'));

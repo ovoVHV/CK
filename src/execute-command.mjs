@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Explicit native graph experiment helper. Preserve official fallback argv/cwd.
 import fs from 'node:fs';
+import {toolArguments} from './native/tool-arguments.mjs';
 import { spawnSync } from 'node:child_process';
 import { mergeImage } from './native/merge-bin.mjs';
 import { writeEsp32S3App } from './native/elf-image.mjs';
@@ -37,12 +38,15 @@ if (command.nativeMergeBin || command.nativeElfImage) {
   const statsFile = command.timingFile + '.ccache';
   if (command.compilerCache && fs.existsSync(statsFile)) fs.unlinkSync(statsFile);
   const environment = { ...process.env, ...command.environment };
-  const result = spawnSync(command.compilerCache?.executable ?? command.argv[0], command.compilerCache ? command.argv : command.argv.slice(1), {
+  const transport=toolArguments(command);
+  let result;
+  try{result = spawnSync(command.compilerCache?.executable ?? command.argv[0], command.compilerCache ? command.argv : transport.args, {
     cwd: command.directory, stdio: 'inherit', windowsHide: true, shell: false, windowsVerbatimArguments: command.windowsVerbatimArguments === true,
     env: command.compilerCache ? objectCacheEnvironment(environment, command.compilerCache.configFile, statsFile) : environment,
   });
   if (result.error) console.error(result.error.message);
   exitCode = result.status ?? 1;
+  }finally{transport.cleanup?.();}
   if (command.compilerCache) mode = objectCacheMode(fs.existsSync(statsFile) ? fs.readFileSync(statsFile, 'utf8') : '');
 }
 if (command.timingFile) fs.writeFileSync(command.timingFile, JSON.stringify({

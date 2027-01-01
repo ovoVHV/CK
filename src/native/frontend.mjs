@@ -81,11 +81,50 @@ export function sourceContract(code) {
   if (/\b(namespace|class|struct|union|template|typedef|extern)\b|_Pragma/.test(syntax)) throw new NeedsOfficialFrontend('Complex sketch syntax');
   return sha(directives.join('\n'));
 }
-export function literalSketchIncludes(code){sourceContract(code);const {commentsMasked}=contractText(code);return [...commentsMasked.matchAll(/^\s*#\s*include\s*[<"]([^>"\r\n]+)[>"]/gm)].map(m=>m[1]);}
+
+// Discovery only needs an invariant header search, not a sketch consisting
+// exclusively of free functions. Keep the stricter sourceContract for replay.
+// GCC still decides all active tokens; never predict a conditional include.
+export function discoveryProfile(code) {
+  try { return {key:sourceContract(code),extended:false}; }
+  catch (err) {
+    if (!(err instanceof NeedsOfficialFrontend)) throw err;
+    if (/\?\?|%:|\\[^\S\r\n]*\r?\n|\r(?!\n)/.test(code)) throw err;
+    const {commentsMasked,syntax}=contractText(code);
+    if (/\b(?:namespace|union|template|typedef|extern|_Pragma)\b/.test(syntax)) throw err;
+    const directives=[], names=new Set(), branches=[];
+    let body=false, lineNo=0;
+    for(const line of commentsMasked.split(/\r?\n/)){
+      lineNo++;
+      if(!/^\s*#/.test(line)){ if(line.trim())body=true;continue; }
+      if(literalInclude.test(line)){
+        if(body||branches.length)throw err;
+      }else if(/^\s*#\s*(?:if|ifdef|ifndef)\s+\S/.test(line)){
+        if(!body)throw err;
+        branches.push(false);
+      }else if(/^\s*#\s*(?:elif\s+\S.*|else\s*)$/.test(line)){
+        if(!branches.length||branches.at(-1))throw err;
+        if(/^\s*#\s*else/.test(line))branches[branches.length-1]=true;
+      }else if(/^\s*#\s*endif\s*$/.test(line)){
+        if(!branches.length)throw err;
+        branches.pop();
+      }else{
+        const name=line.match(integerDefine)?.[1] ??
+          line.match(/^\s*#\s*define\s+([A-Z][A-Z0-9_]*)(?:\s+[A-Z][A-Z0-9_]*)?\s*$/)?.[1];
+        if(branches.length||!name||name.includes('__')||names.has(name))throw err;
+        names.add(name);
+      }
+      directives.push([lineNo,line.trimEnd()]);
+    }
+    if(branches.length)throw err;
+    return {key:sha(JSON.stringify(['compiler-discovery-v1',directives])),extended:true};
+  }
+}
+export function literalSketchIncludes(code){discoveryProfile(code);const {commentsMasked}=contractText(code);return [...commentsMasked.matchAll(/^\s*#\s*include\s*[<"]([^>"\r\n]+)[>"]/gm)].map(m=>m[1]);}
 export function generateSketch(config, plan, preprocessing=null, project=null) {
   const sketch = path.resolve(config.sketchDir, path.basename(config.sketchDir) + '.ino');
   const code = project?.source ?? fs.readFileSync(sketch, 'utf8').replace(/^\uFEFF/, '').replaceAll('\r\n', '\n');
-  sourceContract(code);
+  const profile=discoveryProfile(code);
   if ((project?.members ?? sketchSnapshot(config.sketchDir)).other.length) throw new NeedsOfficialFrontend('Unsupported sketch inputs');
   const entry = plan.db.find(row => path.basename(row.file) === path.basename(sketch) + '.cpp');
   if (!entry) throw new NeedsOfficialFrontend('Missing sketch compilation unit');
@@ -135,10 +174,16 @@ export function generateSketch(config, plan, preprocessing=null, project=null) {
         const i = field.indexOf(':'); return [field.slice(0, i), field.slice(i + 1)];
       })) };
     }).filter(tag => path.resolve(tag.file).toLowerCase() === sketch.toLowerCase());
-    const declarations = new Set(records.filter(tag => tag.kind === 'prototype').map(tag => tag.name + tag.signature));
-    const functions = records.filter(tag => tag.kind === 'function' && !declarations.has(tag.name + tag.signature));
+    // Class members have their declarations inside their class. Only free
+    // declarations can suppress another free function's prototype.
+    const free = records.filter(tag => !tag.class && !tag.struct);
+    const declarations = new Set(free.filter(tag => tag.kind === 'prototype').map(tag => tag.name + tag.signature));
+    const functions = free.filter(tag => tag.kind === 'function' && !declarations.has(tag.name + tag.signature));
     const sourceLines = code.split('\n');
     for (const tag of functions) {
+      const originalLine=sourceLines[Number(tag.line)-1]??'';
+      const storage=/^\s*static\s+/.test(originalLine);
+      if (storage && !/^static\b/.test(tag.returntype??'')) tag.returntype='static '+tag.returntype;
       if (!/^[A-Za-z_]\w*$/.test(tag.name) || !tag.signature || !tag.returntype || tag.signature.includes('=') ||
           tag.namespace || tag.class || tag.struct || tag.signature.includes('...') ||
           !new RegExp('\\b' + tag.name + '\\s*\\(').test(sourceLines[Number(tag.line) - 1] ?? '')) {
@@ -146,6 +191,15 @@ export function generateSketch(config, plan, preprocessing=null, project=null) {
       }
     }
     const first = functions.length ? Math.min(...functions.map(tag => Number(tag.line))) : 0;
+    if(profile.extended && first){
+      let depth=0;
+      const lines=contractText(code).commentsMasked.split('\n');
+      for(const text of lines.slice(0,first-1)){
+        if(/^\s*#\s*(?:if|ifdef|ifndef)\b/.test(text))depth++;
+        if(/^\s*#\s*endif\b/.test(text))depth--;
+      }
+      if(depth)throw new NeedsOfficialFrontend('Conditional prototype insertion point');
+    }
     if (!first) candidate = raw;
     else {
       const before = sourceLines.slice(0, first - 1).join('\n');
@@ -158,7 +212,7 @@ export function generateSketch(config, plan, preprocessing=null, project=null) {
     // preserves Ninja timestamps for unchanged source and for rejected paths.
     if (original !== null) { fs.writeFileSync(generated, original); fs.utimesSync(generated, originalStat.atime, originalStat.mtime); }
   }
-  return { generated, code: candidate, sourceHash: sha(code), directivesHash: sourceContract(code),preprocessReused,preprocessedText,
+  return { generated, code: candidate, sourceHash: sha(code), directivesHash: profile.key,preprocessReused,preprocessedText,
     literalTemplate: { source: code, generated: candidate, macroNames } };
 }
 

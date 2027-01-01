@@ -38,7 +38,7 @@ try{
    if(scenario==='repeat'){
     assert.ok(w.noOpFastPath.hit);
     for(const k of ['CompileGCC','Linker','ImageGenerator','PrototypeGCC','DiscoveryGCC'])assert.equal(w.counts[k],0);
-    assert.equal(row.bundle,ref?undefined:'single-process-three-full-scans');
+    assert.equal(row.bundle,ref?undefined:w.postAssetProof.reusedBytes>0?'single-process-pinned-tools':'single-process-three-full-scans');
    }else if(scenario==='edit'){assert.equal(w.counts.CompileGCC,1);assert.equal(w.counts.Linker,1);}
    else assert.ok(w.counts.CompileGCC>1);
    save('RUNNING');console.log(JSON.stringify({fqbn,index,scenario,ref,ms:call.wallMs}));

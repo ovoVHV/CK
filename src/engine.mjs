@@ -17,7 +17,7 @@ import fs from 'node:fs';import path from 'node:path';import {fileURLToPath} fro
 import {read,write,sha,buildIndex} from './resolver.mjs';
 import {run,asyncRun,baseArgs,properties,officialLibraries,prepare,discover,compilationDatabase,frontendObject,artifactNames,NeedsOfficial,clearBuild} from './discovery.mjs';
 import {createPlan,emitGraph,writeChanged,responses} from './native/plan.mjs';
-import {generateSketch,sourceContract,NeedsOfficialFrontend} from './native/frontend.mjs';
+import {generateSketch,discoveryProfile,NeedsOfficialFrontend} from './native/frontend.mjs';
 import {readNativeDependencies} from './native/depfile.mjs';
 import {compileIdentity,observeDiscoveryCompile} from './native/discovery-compile-proof.mjs';
 import {fingerprint,bodyContract} from './source-contract.mjs';
@@ -80,7 +80,8 @@ export class BuildSession {
  if(state?.outputIdentity&&sameContext&&sameMembers&&state.source===source&&bundledRepeat
     &&noOpFastPath&&c.features.noOpFastPath&&!c.validationReference
     &&mode!=='official'&&c.validation?.mode==='rust'){
-  bundle=verifyRepeat(inputs,[state.plan.build,state.plan.graph],state.assetSha256,state.outputIdentity,c.validation);
+  const tools=targetAssetRoots(c.sysroot,c.fqbn).filter(root=>path.basename(path.dirname(root))==='tools');
+  bundle=verifyRepeat(inputs,[state.plan.build,state.plan.graph],state.assetSha256,state.outputIdentity,c.validation,tools);
   if(bundle&&JSON.stringify(inputs)!==JSON.stringify(roots(c)))throw Error('Asset roots changed during No-Op build');
  }
  let before=bundle?.before??validateAssets(inputs,c.validation??{mode:'node'});receipt.phases.inputValidationMs=before.elapsedMs;receipt.assetProof={...before,rows:undefined};
@@ -99,8 +100,8 @@ export class BuildSession {
    &&!!state&&sameMembers&&!state.official&&mode!=='official';
  const coreTransition=!!(libraryChange&&canDeferCore&&coreKey&&coreKey===state.coreKey);
  if(libraryChange)receipt.libraryChange={previous:JSON.parse(state.libraries).length,current:c.explicitLibraries?.length??0};
- let directives,sourceContractError;try{directives=sourceContract(source);}catch(e){sourceContractError=String(e.message);}
- receipt.sourceEligibility={eligible:!!directives,reason:sourceContractError??'supported-sketch-directives-and-syntax'};
+ let directives,sourceContractError,extended=false;try{({key:directives,extended}=discoveryProfile(source));}catch(e){sourceContractError=String(e.message);}
+ receipt.sourceEligibility={eligible:!!directives,extended,reason:sourceContractError??'supported-sketch-directives-and-syntax'};
  const unchanged=()=>{const now=sketchSnapshot(c.sketchDir);return now.identity===members.identity&&JSON.stringify(now.other)===JSON.stringify(members.other)&&norm(fs.readFileSync(sourceFile,'utf8'))===source;};
  receipt.projectFiles=members.files.map(({name,digest})=>({name,sha256:digest}));
  const keepGraphs=mode!=='official'&&objectRestore&&linkHistory&&frontendReplay&&c.features.sessionHistory&&c.historyBytes!==0;
@@ -123,7 +124,7 @@ export class BuildSession {
    if(candidate.hit){
     receipt.graphReuse={hit:true,reason:'live-session-input-proof'};
     activity('资产复核：确认完整输入内容一致');const after=bundle?.after??validateAssets(roots(c),c.validation);receipt.phases.postValidationMs=after.elapsedMs;
-    if(bundle)receipt.noOpFastPath.validationTransport='single-process-three-full-scans';
+    if(bundle)receipt.noOpFastPath.validationTransport=bundle.after.reusedBytes>0?'single-process-pinned-tools':'single-process-three-full-scans';
     if(before.sha256!==after.sha256||!unchanged())throw Error('Input changed during No-Op build');
     const previous=state.lastReceipt;
     receipt.resources=previous.resources;
@@ -157,7 +158,7 @@ export class BuildSession {
     }
     const deferCore=!!restart?.defer||coreTransition||(canDeferCore&&sameContext&&sameAssets&&state.memberNames===names);
     receipt.deferredCoreAdmission=deferCore;
-    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{prepareBoot,deferCore,unchangedUnits,verifiedProbes,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
+    activity('依赖发现：开始 GCC 探测和并行编译');const dt=performance.now();d=await discover(rediscover?{...c,discoveryCompileReference:true}:c,p,index,{assetRows:before.rows,prepareBoot,deferCore,unchangedUnits,verifiedProbes,compileChanged:!!unchangedUnits&&!state.d.selected.length,sketchPrefix:unchangedUnits?state.sketchTrace.prefix:null,project,onSketchReady:rediscover||members.units.length||c.discoveryCompileReference||c.coldPipelineReference||c.pchDiagnostics?undefined:async(discovered,pool)=>{
      provisionalIncludes=discovered.includes.join('\0');compilationDatabase(c,p,discovered,members);front=frontendObject(p,discovered.selected);buildPlan();coldFrontend(discovered);
      const sketch=plan.rules.find(r=>r.kind==='compile'&&r.inputs[0]===path.join(plan.build,'sketch/sketch.ino.cpp'));
      // PCH-dependent recipes keep the ordinary PCH-before-Sketch scheduler.
@@ -201,7 +202,7 @@ export class BuildSession {
   receipt.derivedRepairs=restoreDerived(c,plan);const ft=performance.now();let generated=path.join(plan.build,'sketch/sketch.ino.cpp');
   if(!fullFrontend&&!frontendReady){activity('原型处理：检查可复用转换并生成 CPP');const reuseProject=receipt.coldDiscovery?.skippedProjectProbes>0&&
     d.selected.length===state.d.selected.length&&d.selected.every((lib,i)=>lib.install_dir===state.d.selected[i].install_dir);
-   const replay=frontendReplay&&(graphAllowed||reuseProject)?replayTemplate(state.template,source):{hit:false,reason:'real-frontend-required'};receipt.frontend={replayed:replay.hit,reason:replay.reason};if(replay.hit){receipt.generatedWritten=writeChanged(generated,replay.code);template=replay.template??{...state.template,source,generated:replay.code,contract:bodyContract(source)};}else{const g=generateSketch(c,plan,graphAllowed?null:d.sketchPreprocess,project);if(d.sketchPreprocess)d.sketchPreprocess=null;receipt.prototypePreprocessReused=g.preprocessReused;receipt.generatedWritten=writeChanged(g.generated,g.code);template=captureTemplate(source,g.code,g.preprocessedText);}receipt.phases.prototypeMs=performance.now()-ft;}else if(fullFrontend)receipt.frontend={replayed:false,reason:'official-transform'};
+   const replay=frontendReplay&&!extended&&(graphAllowed||reuseProject)?replayTemplate(state.template,source):{hit:false,reason:'real-frontend-required'};receipt.frontend={replayed:replay.hit,reason:replay.reason};if(replay.hit){receipt.generatedWritten=writeChanged(generated,replay.code);template=replay.template??{...state.template,source,generated:replay.code,contract:bodyContract(source)};}else{const g=generateSketch(c,plan,graphAllowed?null:d.sketchPreprocess,project);if(d.sketchPreprocess)d.sketchPreprocess=null;receipt.prototypePreprocessReused=g.preprocessReused;receipt.generatedWritten=writeChanged(g.generated,g.code);template=captureTemplate(source,g.code,g.preprocessedText);}receipt.phases.prototypeMs=performance.now()-ft;}else if(fullFrontend)receipt.frontend={replayed:false,reason:'official-transform'};
   if(d.sketchPreprocess)d.sketchPreprocess=null;
   if(template)write(path.join(c.evidence,label+'.prototype-template.json'),template);if(!fullFrontend&&!receipt.frontend.replayed)fs.copyFileSync(path.join(plan.graph,'frontend/sketch_merged.cpp'),path.join(c.evidence,label+'.preprocessed.cpp'));
   writeChanged(path.join(plan.build,'file_opts'),'');

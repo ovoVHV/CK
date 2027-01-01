@@ -334,7 +334,7 @@ export function emitGraph(plan) {
   for (const rule of plan.rules) {
     const environment = Object.fromEntries(['SOURCE_DATE_EPOCH', 'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'GCC_EXEC_PREFIX', 'LIBRARY_PATH', 'COMPILER_PATH', 'GCC_COMPARE_DEBUG']
       .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
-    const data = JSON.stringify({ argv: rule.argv, directory: rule.directory, environment, windowsVerbatimArguments: rule.windowsVerbatimArguments, nativeMergeBin: rule.nativeMergeBin, nativeElfImage: rule.nativeElfImage, compilerCache: rule.compilerCache, timingFile: path.join(plan.graph, 'timings', rule.name + '.json'),
+    const data = JSON.stringify({ kind:rule.kind, output:rule.output, argv: rule.argv, directory: rule.directory, environment, windowsVerbatimArguments: rule.windowsVerbatimArguments, nativeMergeBin: rule.nativeMergeBin, nativeElfImage: rule.nativeElfImage, compilerCache: rule.compilerCache, timingFile: path.join(plan.graph, 'timings', rule.name + '.json'),
       archiveTemporary: rule.archiveTemporary, archiveOutput: rule.archiveOutput, sizePolicy:rule.sizePolicy,sizeOutput:rule.sizeOutput });
     const command = path.join(plan.graph, '.commands', rule.name + '-' + sha(data).slice(0, 20) + '.json');
     writeChanged(command, data + '\n');

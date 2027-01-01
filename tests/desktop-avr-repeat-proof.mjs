@@ -35,7 +35,7 @@ async function build(board,which,scenario,source,project=null){
   assert.match(res.log,/\[V9\] 实际任务/);
   if(scenario==='repeat'){
    assert.ok(row.hit);for(const k of ['DiscoveryGCC','PrototypeGCC','CompileGCC','Linker','ImageGenerator'])assert.equal(row.counts[k],0);
-   assert.equal(row.bundle,which==='reference'?undefined:'single-process-three-full-scans');
+   assert.equal(row.bundle,which==='reference'?undefined:worker.postAssetProof.reusedBytes>0?'single-process-pinned-tools':'single-process-three-full-scans');
   }
  }else assert.ok(!res.log.includes('Build backend: ck-build-engine-v9'));
  for(const ext of ['hex','eep']){

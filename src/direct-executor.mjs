@@ -1,6 +1,7 @@
 // Execute a dependency-free scheduler batch in the existing Job-owned worker.
 // Child processes inherit the same Windows Job and cancellation boundary.
 import fs from 'node:fs';
+import {toolArguments} from './native/tool-arguments.mjs';
 import {spawn} from 'node:child_process';
 import {nonInteractiveStdio} from './process-stdio.mjs';
 import {checkSize} from './native/size-check.mjs';
@@ -10,7 +11,9 @@ async function execute(rule){
  if(!supportsDirectRule(rule))throw Error('Unsupported direct rule');
  if(rule.archiveTemporary&&fs.existsSync(rule.archiveTemporary))fs.unlinkSync(rule.archiveTemporary);
  const at=performance.now(),startedUnixMs=Date.now(),out=[],err=[];
- const child=spawn(rule.argv[0],rule.argv.slice(1),{cwd:rule.directory,windowsHide:true,shell:false,stdio:nonInteractiveStdio()});
+ const transport=toolArguments(rule);
+ try{
+ const child=spawn(rule.argv[0],transport.args,{cwd:rule.directory,windowsHide:true,shell:false,stdio:nonInteractiveStdio()});
  child.stdout.on('data',b=>out.push(b));child.stderr.on('data',b=>err.push(b));
  const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
  const stdout=Buffer.concat(out).toString(),stderr=Buffer.concat(err).toString();
@@ -20,6 +23,7 @@ async function execute(rule){
  if(rule.archiveTemporary)fs.renameSync(rule.archiveTemporary,rule.archiveOutput);
  if(!fs.existsSync(rule.output))throw Error('Native task did not produce '+rule.output);
  return {rule:rule.name,kind:rule.kind,pid:child.pid,startedUnixMs,elapsedMs:performance.now()-at,exitCode:0,mode:rule.sizePolicy?'official-size-validation':'official',executable:rule.argv[0],stdout,stderr};
+ }finally{transport.cleanup?.();}
 }
 export async function executeBatch(rules,jobs,{onComplete}={}){
  if(!Number.isInteger(jobs)||jobs<1||jobs>16)throw Error('Invalid execution concurrency');

@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';
-import {sourceContract} from '../src/native/frontend.mjs';
+import {sourceContract,discoveryProfile,literalSketchIncludes} from '../src/native/frontend.mjs';
 import {bodyContract} from '../src/source-contract.mjs';
 test('real Blockly provenance comments must not disable native discovery or No-Op eligibility',()=>{
  const raw=fs.readFileSync(new URL('blockly-wifi-A.ino',import.meta.url),'utf8');
@@ -22,6 +22,24 @@ test('a trailing R inside a literal or comment is not a raw string opener',()=>{
  const sketch=body=>`void setup() { ${body} }\nvoid loop() {}`;
  for(const body of ['show("ROUTER");','show("R"); /* R" */'])assert.equal(bodyContract(sketch(body)).qualified,true);
  for(const prefix of ['R','u8R','LR'])assert.equal(bodyContract(sketch(`show(${prefix}"tag(value)tag");`)).qualified,false);
+});
+test('real compiler discovery admits switches without widening literal replay',()=>{
+ const code=['#define ENABLE_BUS','#include <Bus.h>','struct Device { void run(); };',
+  '#define LED PIN_BUILTIN','static void blink() {','#if ENABLED','  delay(20);','#else','  delay(2);','#endif','}'].join('\n');
+ assert.throws(()=>sourceContract(code));
+ assert.deepEqual(literalSketchIncludes(code),['Bus.h']);
+ const profile=discoveryProfile(code);
+ assert.equal(profile.extended,true);
+ assert.deepEqual(discoveryProfile(code.replace('20','27')),profile);
+ for(const change of ['ENABLED','PIN_BUILTIN','ENABLE_BUS','Bus.h']){
+  assert.notEqual(discoveryProfile(code.replace(change,'OTHER')).key,profile.key);
+ }
+ for(const directive of ['#include <Other.h>','#define OTHER','#include OTHER','#undef LED','#else','#pragma once']){
+  assert.throws(()=>discoveryProfile(code.replace('delay(20);',directive)));
+ }
+ for(const form of ['#if FLAG\n#include <Bus.h>\n#endif','void f(){}\n#if 1','#define TWICE(x) x+x','#define X\n#define X 7','struct T {};\n#include <Late.h>']){
+  assert.throws(()=>discoveryProfile(form));
+ }
 });
 test('integer constants are bound in order with the includes they can configure',()=>{
  const def='#define SENSOR_PIN 0x0Du',inc='#include <Sensor.h>',body='void setup() {}\nvoid loop() { delay(SENSOR_PIN); }';
