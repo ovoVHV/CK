@@ -100,6 +100,23 @@ test('sketch search, response content, local dependencies and embedded paths res
  assert.equal(local.grant.stats.staged,false);
 });
 
+test('Windows SDK dependencies can use a lowercased GCC spelling but not an alias outside the manifest',
+ {skip:process.platform!=='win32'},async t=>{
+ const f=fixture(t,{sdk:true}),a=f.launch();
+ const lower=f.header.toLowerCase();
+ assert.notEqual(lower,f.header);
+ a.compile([lower]);
+ assert(a.grant.stats.staged&&f.publish());
+ const b=f.launch({},'[]',sha('another'));
+ assert(b.grant.stats.shared);
+ assert((await b.grant.bind(b.plan)([b.r],proof)).has(b.r));
+ assert(readNativeDependencies(b.r.depfile,b.r.directory,b.r.output).includes(f.header));
+ const unknown=f.write(path.join(path.dirname(f.header),'Local.h'),'#define N 7');
+ const changed=f.launch();
+ changed.compile([unknown.toLowerCase()]);
+ assert.equal(changed.grant.stats.staged,false);
+});
+
 test('restart binds fresh rules, regenerates nested depfile targets and rejects changed plans',async t=>{
  const f=fixture(t),a=f.launch();
  a.compile();assert.equal(a.grant.stats.staged,true);assert.equal(f.launch().grant.defer,false);

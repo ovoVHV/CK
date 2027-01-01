@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {beneath,checkedBuildPath} from '../paths.mjs';
+import {beneath,checkedBuildPath,rejectReparse} from '../paths.mjs';
 import {responses,sha} from './plan.mjs';
 import {commandKey} from './rule-observation.mjs';
 import {nativeDependencyTarget} from './object-cache.mjs';
@@ -41,6 +41,19 @@ function capture(c,before,scope,shared,plan,scheduled){
  const eligible=shared&&sharedRuleCheck(c,before);
  const sdk=path.resolve(c.sysroot,'packages')+path.sep;
  const files=new Map(before.rows.map(([file],index)=>[file,index]));
+ // GCC can lowercase a Windows dependency reached via ../ (for example
+ // a board variant including the standard pin map). Only accept the exact
+ // on-disk spelling from the verified tree, never a folded string match.
+ function inputIndex(file){
+  if(files.has(file)||process.platform!=='win32')return files.get(file);
+  check(beneath(sdk,file));
+  rejectReparse(file);
+  const actual=fs.realpathSync.native(file);
+  check(actual.toLowerCase()===file.toLowerCase()&&files.has(actual));
+  const index=files.get(actual);
+  files.set(file,index);
+  return index;
+ }
  const inspected=new Set();
  const objects=coreRules(plan).map(r=>{
   const record=scheduled.records.find(x=>x.output===r.output),bytes=scheduled.bytesFor(r.output);
@@ -50,8 +63,8 @@ function capture(c,before,scope,shared,plan,scheduled){
   const deps=[];
   for(const p of record.inputs){
    if(options.has(p.file)){check(p.sha256===options.get(p.file)[1]);continue;}
-   const index=files.get(p.file);
-   check(p.file.startsWith(sdk)&&before.rows[index]?.[1]==='file'&&before.rows[index][3]===p.sha256);
+   const index=inputIndex(p.file),row=before.rows[index];
+   check(row?.[1]==='file'&&row[0].startsWith(sdk)&&row[3]===p.sha256);
    if(!inspected.has(index)){
     // SOURCE_DATE_EPOCH does not freeze file mtime-dependent macros.
     const input=fs.readFileSync(p.file);
