@@ -165,6 +165,38 @@ test('restart binds fresh rules, regenerates nested depfile targets and rejects 
  assert.equal(f.launch().grant.stats.reason,'inputs-changed');
 });
 
+test('response bytes are shared only within one Core scan and rechecked at admission',async t=>{
+ const f=fixture(t);
+ const launch=()=>{
+  const a=f.launch();
+  const output=a.r.output.replace('core.cpp.o','extra.cpp.o');
+  const extra={...a.r,output,depfile:output.slice(0,-2)+'.d',argv:[...a.r.argv.slice(0,-1),output]};
+  a.plan.rules[1].inputs.push(extra.output);
+  a.plan.rules.push(extra);
+  return {...a,rules:[a.r,extra]};
+ };
+ const first=launch();
+ for(const r of first.rules){
+  f.write(r.output,'object');
+  f.write(r.depfile,nativeDependencyTarget(r.output)+': '+nativeDependencyTarget(f.source));
+ }
+ const records=observeRules({rules:first.rules}).map(row=>({...row,output:row.proof.file}));
+ const original=fs.readFileSync;
+ let reads=0;
+ t.mock.method(fs,'readFileSync',function(file,...args){
+  if(file===first.rsp)reads++;
+  return original(file,...args);
+ });
+ first.grant.finish(first.plan,{records,bytesFor:file=>records.find(r=>r.output===file).bytes,decisions:[]});
+ assert.equal(reads,1);
+ assert(f.publish());
+ const next=launch(),restore=next.grant.bind(next.plan);
+ f.write(next.rsp,'-DARDUINO_CORE_BUILD  \n'); // same tokens, different bytes
+ assert.equal((await restore(next.rules,proof)).size,0);
+ for(const r of next.rules)assert(!fs.existsSync(r.output));
+ assert.equal(next.grant.bind(next.plan),null);
+});
+
 test('restart rejects sketch dependencies, different targets, reference modes and missing host identity',t=>{
  const f=fixture(t),a=f.launch();
  a.compile([f.write(path.join(a.sketchDir,'local.h'),'int local;')]);

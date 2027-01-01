@@ -21,14 +21,21 @@ function coreRules(plan){
 }
 // Only erase the new -o destination and the exact sketch search root. The
 // sketch namespace is in the scope, and positive inputs must all be SDK files.
-function recipe(c,r){
+function recipe(c,r,files){
  const options=new Map();
  const {expanded}=responses(r.argv.slice(1),r.directory,new Set(),file=>{
-  const bytes=fs.readFileSync(file);
-  const logical=file===path.join(c.workspace,'graph','core-file-options.rsp')?'core-options':
-   file===path.join(c.workspace,'build','build_opt.h')?'build-options':file;
-  options.set(file,[logical,sha(bytes)]);
-  return bytes.toString('utf8');
+  // Only within one synchronous capture or bind. Each rule still checks
+  // its own key; restoration and scheduler admission read the files anew.
+  let option=files.get(file);
+  if(!option){
+   const bytes=fs.readFileSync(file);
+   const logical=file===path.join(c.workspace,'graph','core-file-options.rsp')?'core-options':
+    file===path.join(c.workspace,'build','build_opt.h')?'build-options':file;
+   option={text:bytes.toString('utf8'),identity:[logical,sha(bytes)]};
+   files.set(file,option);
+  }
+  options.set(file,option.identity);
+  return option.text;
  });
  const args=expanded.slice(),out=args.indexOf('-o');
  check(out>=0&&args.lastIndexOf('-o')===out&&path.resolve(r.directory,args[out+1])===r.output);
@@ -54,10 +61,10 @@ function capture(c,before,scope,shared,plan,scheduled){
   files.set(file,index);
   return index;
  }
- const inspected=new Set();
+ const inspected=new Set(),responsesSeen=new Map();
  const objects=coreRules(plan).map(r=>{
   const record=scheduled.records.find(x=>x.output===r.output),bytes=scheduled.bytesFor(r.output);
-  const rule=recipe(c,r),{id,options,key}=rule;
+  const rule=recipe(c,r,responsesSeen),{id,options,key}=rule;
   check(record.key===key&&bytes?.length&&record.proof.sha256===sha(bytes));
   if(shared&&!eligible(r,rule,bytes))shared=null;
   const deps=[];
@@ -80,11 +87,11 @@ function capture(c,before,scope,shared,plan,scheduled){
 }
 function bind(c,before,plan,objects,shared){
  const eligible=shared&&sharedRuleCheck(c,before);
- const rules=coreRules(plan),entries=new Map();
+ const rules=coreRules(plan),entries=new Map(),responsesSeen=new Map();
  check(objects.length===rules.length);
  const sdk=path.resolve(c.sysroot,'packages')+path.sep;
  for(const [i,r] of rules.entries()){
-  const rule=recipe(c,r),{id,options,key}=rule,row=objects[i];
+  const rule=recipe(c,r,responsesSeen),{id,options,key}=rule,row=objects[i];
   check(row.id===id);
   const bytes=Buffer.from(row.data,'base64');
   check(bytes.length&&sha(bytes)===row.sha256);

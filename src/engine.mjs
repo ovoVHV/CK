@@ -240,9 +240,10 @@ export class BuildSession {
   activity('资产复核：再次完整验证输入内容');
   // All writers have finished. Read disjoint output and input trees; drain
   // both checks on failure before releasing or reusing this workspace.
+  const rescan=buildValidation(c,false,true);
   const [outCheck,inputCheck]=await Promise.allSettled([
    c.features.noOpFastPath?outputSummary([plan.build,plan.graph],c.validation):null,
-   Promise.resolve().then(()=>(c.validationReference?validateAssets:validateSummary)(roots(c),c.validation??{mode:'node'}))
+   Promise.resolve().then(()=>(c.validationReference?validateAssets:validateSummary)(roots(c),rescan??{mode:'node'}))
   ]);
   if(inputCheck.status==='rejected')throw inputCheck.reason;if(outCheck.status==='rejected')throw outCheck.reason;
   const after=inputCheck.value,outputIdentity=outCheck.value?.sha256??null;
