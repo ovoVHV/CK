@@ -16,11 +16,11 @@ const project=digest('reopen:'+fqbn),avr=fqbn.startsWith('arduino:avr:');
 const root=fs.mkdtempSync(path.join(path.dirname(path.resolve(configFile)),'reopen-'));
 const cache=path.join(root,'cache'),file=path.join(cache,project+'.core');
 const launch=()=>fs.mkdtempSync(path.join(root,'s'));
-async function run(id,value,{session=launch(),ack=true,enabled=true,...options}={}){
+async function run(id,value,{session=launch(),ack=true,enabled=true,owner=project,...options}={}){
  const source='#include <Wire.h>\nvoid setup(){ Wire.begin(); }\nvoid loop(){ Wire.beginTransmission(11); Wire.write('+value+'); Wire.endTransmission(); delay(41); }\n';
  const paths={...cfg.paths,workspaceRoot:path.join(session,'sessions'),evidenceRoot:path.join(root,'evidence',id)};
  if(enabled)paths.restartCoreRoot=cache;else delete paths.restartCoreRoot;
- const workspace=path.join(paths.workspaceRoot,project),sourceSha256=digest(source);
+ const workspace=path.join(paths.workspaceRoot,owner),sourceSha256=digest(source);
  const start=performance.now(),ctrl=new BuildController(validateConfig({...cfg,paths}));
  try{
   const r=await ctrl.submit({protocolVersion:1,source,request:{requestId:id,fqbn,sourceSha256,workspace,sysroot:paths.sysroot,
@@ -46,6 +46,15 @@ try{
  assert(refused.r.restartCore.staged&&!fs.existsSync(file));
  const seed=await run('seed',12);
  assert(!seed.r.restartCore.hit&&seed.r.restartCore.staged&&fs.existsSync(file));
+ const owner=digest('new-project:'+fqbn),other=launch();
+ const shared=await run('newproject',17,{session:other,owner});
+ assert(shared.r.restartCore.shared&&shared.r.restartCore.hit);
+ assert.equal(shared.r.restartCore.objects,Object.keys(shared.core).length);
+ assert(!fs.existsSync(path.join(cache,owner+'.core')));
+ const fresh=await run('newclean',17,{session:other,owner,enabled:false});
+ assert.equal(shared.r.counts.CompileGCC+shared.r.restartCore.objects,fresh.r.counts.CompileGCC);
+ assert.deepEqual(shared.artifacts,fresh.artifacts);
+ assert.deepEqual(shared.core,fresh.core);
  const session=launch(),hit=await run('reopened',13,{session});
  assert(hit.r.restartCore.hit);
  assert.equal(hit.r.restartCore.objects,Object.keys(hit.core).length);

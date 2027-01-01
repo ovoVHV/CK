@@ -10,31 +10,33 @@ import {readNativeDependencies} from '../src/native/depfile.mjs';
 import {nativeDependencyTarget} from '../src/native/object-cache.mjs';
 import {sha} from '../src/native/plan.mjs';
 
-function fixture(t){
+function fixture(t,{sdk=false}={}){
  const base=fs.mkdtempSync(path.join(os.tmpdir(),'ck-core-'));
  t.after(()=>fs.rmSync(base,{recursive:true,force:true}));
  const root=path.join(base,'cache'),project=sha('project'),sysroot=path.join(base,'assets');
  const write=(f,b)=>{fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,b);return f;};
- const source=write(path.join(sysroot,'packages','core.cpp'),'#include "测试 #$.h"');
- const header=write(path.join(sysroot,'packages','测试 #$.h'),'#define N 7');
+ const source=write(path.join(sysroot,'packages','platform','core.cpp'),'#include "测试 #$.h"');
+ const compiler=sdk?write(path.join(sysroot,'packages','toolchain','gcc.exe'),'toolchain'):'gcc';
+ const header=write(path.join(sysroot,'packages','platform','测试 #$.h'),'#define N 7');
  const snapshot=()=>{
-  const rows=[source,header].map(f=>[f,'file',fs.statSync(f).size,sha(fs.readFileSync(f))]);
-  return {rows,sha256:sha(JSON.stringify(rows))};
+  const rows=[source,header,...(sdk?[compiler]:[])].map(f=>[f,'file',fs.statSync(f).size,sha(fs.readFileSync(f))]);
+  return {rows,roots:sdk?[path.dirname(compiler),path.dirname(source)]:[],sha256:sha(JSON.stringify(rows))};
  };
  let pending;
- function launch(opts={},names='[]'){
-  const workspaceRoot=fs.mkdtempSync(path.join(base,'session-')),workspace=path.join(workspaceRoot,project);
+ function launch(opts={},names='[]',owner=project){
+  const workspaceRoot=fs.mkdtempSync(path.join(base,'session-')),workspace=path.join(workspaceRoot,owner);
   const sketchDir=path.join(workspace,'source/sketch'),build=path.join(workspace,'build');
   const c={restartCoreRoot:root,workspaceRoot,workspace,sketchDir,sysroot,fqbn:'arduino:avr:uno',buildSignature:'flags',
-   onRestartCore:pack=>{pending=pack;},...opts};
+   onRestartCore:pack=>{pending=pack;},sourceDateEpoch:123,...opts};
   const output=path.join(build,'core','nested','core.cpp.o'),depfile=output.slice(0,-2)+'.d';
   const rsp=write(path.join(workspace,'graph','core-file-options.rsp'),'-DARDUINO_CORE_BUILD\n');
   const r={kind:'compile',directory:sysroot,inputs:[source],output,depfile,
-   argv:['gcc','-I'+sketchDir,'@'+rsp,'-c',source,'-o',output]};
+   argv:[compiler,'-I'+(sdk&&c.fqbn.startsWith('arduino:avr:')?path.dirname(source):sketchDir),
+    '@'+rsp,'-c',source,'-o',output]};
   const plan={build,rules:[r,{name:'core-archive',kind:'archive',inputs:[output]}]};
   const grant=restartCore(c,snapshot(),v=>JSON.stringify([v.fqbn,v.buildSignature,v.workspace,v.sketchDir]),names);
-  function compile(extra=[]){
-   write(output,'object');write(depfile,[output,source,header,...extra].map(nativeDependencyTarget).join(' ').replace('.o ','.o: '));
+  function compile(extra=[],bytes='object'){
+   write(output,bytes);write(depfile,[output,source,header,...extra].map(nativeDependencyTarget).join(' ').replace('.o ','.o: '));
    const records=observeRules({rules:[r]}).map(row=>({...row,output:r.output}));
    grant.finish(plan,{records,bytesFor:f=>records.find(v=>v.proof.file===f).bytes,decisions:[]});
   }
@@ -44,6 +46,59 @@ function fixture(t){
   publish:()=>publishCore(root,project,pending)};
 }
 const proof=file=>({sha256:sha(fs.readFileSync(file))});
+
+test('only independently eligible Core rules can cross projects after publication',async t=>{
+ const f=fixture(t,{sdk:true}),other=sha('other');
+ const next=(opts={},names='[]')=>f.launch(opts,names,other);
+ f.launch().compile();
+ assert(!next().grant.defer);
+ assert(f.publish());
+ const b=next({},'["Value.h"]');
+ assert(b.grant.stats.shared);
+ assert((await b.grant.bind(b.plan)([b.r],proof)).has(b.r));
+ assert.deepEqual(readNativeDependencies(b.r.depfile,b.r.directory,b.r.output),[f.source,f.header]);
+ assert(!fs.existsSync(path.join(f.root,other+'.core')));
+ for(const opts of [{buildSignature:'other'},{forceClean:true},{sourceDateEpoch:5},
+  {fqbn:'arduino:avr:nano'},{buildProperties:['-DLOCAL=1']}]){
+  assert(!next(opts).grant.defer);
+ }
+ const changed=next();
+ changed.r.argv.splice(1,0,'-O3');
+ assert.equal(changed.grant.bind(changed.plan),null);
+ const bytes=fs.readFileSync(f.file);
+ bytes[bytes.length-1]^=1;fs.writeFileSync(f.file,bytes);
+ assert(!next().grant.defer);
+ assert(f.publish());
+ fs.renameSync(f.file,path.join(f.root,sha('forged')+'.core'));
+ assert(!next().grant.defer);
+});
+
+test('sketch search, response content, local dependencies and embedded paths restrict sharing',t=>{
+ const f=fixture(t,{sdk:true}),esp={fqbn:'esp32:esp32:esp32s3'};
+ const other=()=>f.launch(esp,'[]',sha('other'));
+ f.launch(esp).compile();assert(f.publish());
+ assert(other().grant.stats.shared);
+ assert(!f.launch(esp,'["Wire.h"]',sha('other')).grant.defer);
+ const withHeader=f.launch(esp,'["Wire.h"]');
+ withHeader.compile();assert(f.publish());
+ assert(!other().grant.defer);
+ for(const mutate of [
+  a=>a.r.argv.splice(1,0,'-I'+path.dirname(f.root)),
+  a=>a.r.argv.splice(1,0,'-include','local.h'),
+  a=>f.write(a.rsp,'-DLOCAL=1'),
+ ]){
+  const a=f.launch(esp);
+  mutate(a);a.compile();assert(f.publish());
+  assert(!other().grant.defer);
+  assert(f.launch(esp).grant.defer);
+ }
+ const leak=f.launch(esp);
+ leak.compile([],leak.r.output);assert(f.publish());
+ assert(!other().grant.defer);
+ const local=f.launch(esp);
+ local.compile([f.write(path.join(local.sketchDir,'local.h'),'int x;')]);
+ assert.equal(local.grant.stats.staged,false);
+});
 
 test('restart binds fresh rules, regenerates nested depfile targets and rejects changed plans',async t=>{
  const f=fixture(t),a=f.launch();

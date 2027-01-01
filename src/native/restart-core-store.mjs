@@ -9,7 +9,7 @@ import {rejectReparse} from '../paths.mjs';
 
 const MAX_PACK=8*1024*1024,MAX_RAW=16*1024*1024,MAX_ENTRIES=8;
 const projectPattern=/^[a-f0-9]{64}$/;
-function read(file,limit){
+function read(file,limit,prefix){
  rejectReparse(file);
  const info=fs.lstatSync(file);
  if(!info.isFile()||info.nlink!==1)throw Error('Not a regular cache file');
@@ -17,7 +17,7 @@ function read(file,limit){
  try{
   const stat=fs.fstatSync(fd);
   if(!stat.isFile()||stat.size<1||stat.size>limit||stat.nlink!==1)throw Error('Invalid snapshot file');
-  const bytes=Buffer.alloc(stat.size);
+  const bytes=Buffer.alloc(prefix??stat.size);
   if(fs.readSync(fd,bytes,0,bytes.length,0)!==bytes.length)throw Error('Incomplete snapshot');
   return bytes;
  }finally{fs.closeSync(fd);}
@@ -35,10 +35,15 @@ function key(root,create){
 function tag(root,project,bytes,create=false){
  return createHmac('sha256',key(root,create)).update('ck-core-v1:').update(project).update(bytes).digest();
 }
+// Only a lookup hint. The full pack (including the hint) is still authenticated
+// under its publishing project's key; never use the hint to authorize a hit.
+const sharedMarker=Buffer.from('CKS1');
+const hint=scope=>Buffer.concat([sharedMarker,Buffer.from(scope,'hex')]);
 export function encodeCore(data){
  const bytes=Buffer.from(JSON.stringify(data));
  if(bytes.length>MAX_RAW)throw Error('Oversized Core');
- const pack=zstdCompressSync(bytes,{params:{[constants.ZSTD_c_compressionLevel]:1}});
+ const compressed=zstdCompressSync(bytes,{params:{[constants.ZSTD_c_compressionLevel]:1}});
+ const pack=data.shared?Buffer.concat([hint(data.shared),compressed]):compressed;
  if(pack.length>MAX_PACK)throw Error('Oversized snapshot');
  return pack.toString('base64');
 }
@@ -46,7 +51,23 @@ export function readCore(root,project){
  if(!projectPattern.test(project))throw Error('Invalid project');
  const file=read(path.join(root,project+'.core'),MAX_PACK+32),pack=file.subarray(32);
  if(!pack.length||!timingSafeEqual(file.subarray(0,32),tag(root,project,pack)))throw Error('Invalid snapshot');
- return JSON.parse(zstdDecompressSync(pack,{maxOutputLength:MAX_RAW}).toString('utf8'));
+ const payload=pack.subarray(0,4).equals(sharedMarker)?pack.subarray(36):pack;
+ return JSON.parse(zstdDecompressSync(payload,{maxOutputLength:MAX_RAW}).toString('utf8'));
+}
+export function readSharedCore(root,project,scope){
+ rejectReparse(root);
+ const expected=hint(scope);
+ let scanned=0;
+ for(const name of fs.readdirSync(root)){
+  if(!/^[a-f0-9]{64}\.core$/.test(name)||name===project+'.core')continue;
+  if(++scanned>MAX_ENTRIES)break;
+  try{
+   const header=read(path.join(root,name),MAX_PACK+32,32+expected.length);
+   if(!header.subarray(32).equals(expected))continue;
+   const candidate=readCore(root,name.slice(0,64));
+   if(candidate.shared===scope&&candidate.objects?.length)return candidate;
+  }catch{/* A missing, replaced or damaged sibling is not a cache grant. */}
+ }
 }
 function prune(root){
  const entries=[];

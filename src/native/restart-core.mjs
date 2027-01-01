@@ -4,7 +4,8 @@ import {beneath,checkedBuildPath} from '../paths.mjs';
 import {responses,sha} from './plan.mjs';
 import {commandKey} from './rule-observation.mjs';
 import {nativeDependencyTarget} from './object-cache.mjs';
-import {encodeCore,readCore} from './restart-core-store.mjs';
+import {encodeCore,readCore,readSharedCore} from './restart-core-store.mjs';
+import {sharedScope,sharedRuleCheck} from './shared-core.mjs';
 
 function check(value){if(!value)throw Error('Ineligible Core snapshot');}
 function coreRules(plan){
@@ -34,16 +35,18 @@ function recipe(c,r){
  args[out+1]={core:path.relative(c.workspace,r.output)};
  for(const [i,arg] of args.entries())if(arg==='-I'+c.sketchDir)args[i]={sketchSearch:true};
  const id=sha(JSON.stringify([r.directory,r.argv[0],r.inputs,args,[...options.values()],r.windowsVerbatimArguments??false]));
- return {id,options,key:commandKey(r,expanded)};
+ return {id,options,expanded,key:commandKey(r,expanded)};
 }
-function capture(c,before,scope,plan,scheduled){
+function capture(c,before,scope,shared,plan,scheduled){
+ const eligible=shared&&sharedRuleCheck(c,before);
  const sdk=path.resolve(c.sysroot,'packages')+path.sep;
  const files=new Map(before.rows.map(([file],index)=>[file,index]));
  const inspected=new Set();
  const objects=coreRules(plan).map(r=>{
   const record=scheduled.records.find(x=>x.output===r.output),bytes=scheduled.bytesFor(r.output);
-  const {id,options,key}=recipe(c,r);
+  const rule=recipe(c,r),{id,options,key}=rule;
   check(record.key===key&&bytes?.length&&record.proof.sha256===sha(bytes));
+  if(shared&&!eligible(r,rule,bytes))shared=null;
   const deps=[];
   for(const p of record.inputs){
    if(options.has(p.file)){check(p.sha256===options.get(p.file)[1]);continue;}
@@ -60,17 +63,19 @@ function capture(c,before,scope,plan,scheduled){
   check(deps.includes(files.get(r.inputs[0])));
   return {id,deps,sha256:record.proof.sha256,data:bytes.toString('base64')};
  });
- return encodeCore({scope,objects});
+ return encodeCore({scope,shared,objects});
 }
-function bind(c,before,plan,objects){
+function bind(c,before,plan,objects,shared){
+ const eligible=shared&&sharedRuleCheck(c,before);
  const rules=coreRules(plan),entries=new Map();
  check(objects.length===rules.length);
  const sdk=path.resolve(c.sysroot,'packages')+path.sep;
  for(const [i,r] of rules.entries()){
-  const {id,options,key}=recipe(c,r),row=objects[i];
+  const rule=recipe(c,r),{id,options,key}=rule,row=objects[i];
   check(row.id===id);
   const bytes=Buffer.from(row.data,'base64');
   check(bytes.length&&sha(bytes)===row.sha256);
+  if(shared)check(eligible(r,rule,bytes));
   const deps=row.deps.map(index=>{
    const [file,kind,,digest]=before.rows[index];
    check(Number.isSafeInteger(index)&&kind==='file'&&file.startsWith(sdk));
@@ -125,13 +130,20 @@ export function restartCore(c,before,context,names){
  const scope=sha(JSON.stringify(['core-v1',project,context({...c,workspace:project,sketchDir:null}),
   c.sysroot,c.sourceDateEpoch,names,before.sha256]));
  const stats={hit:false,objects:0,reason:c.forceClean?'forced-clean':'not-found'};
+ const shared=sharedScope(c,before,context,names);
  let pack;
  const at=performance.now();
  if(!c.forceClean)try{
   const candidate=readCore(c.restartCoreRoot,project);
   if(candidate.scope===scope&&candidate.objects?.length)pack=candidate;
   else stats.reason='inputs-changed';
- }catch(e){if(e.code!=='ENOENT')stats.reason='invalid-snapshot';}
+ }catch(e){
+  if(e.code!=='ENOENT')stats.reason='invalid-snapshot';
+  else if(shared)try{
+   pack=readSharedCore(c.restartCoreRoot,project,shared);
+   if(pack)stats.shared=true;
+  }catch{/* Cache unavailable: run normal Core discovery. */}
+ }
  stats.readMs=performance.now()-at;
  return {
   stats,defer:!!pack,
@@ -139,7 +151,7 @@ export function restartCore(c,before,context,names){
    if(!pack)return null;
    const started=performance.now();
    try{
-    const restore=bind(c,before,plan,pack.objects);
+    const restore=bind(c,before,plan,pack.objects,stats.shared);
     stats.restoreMs=0;
     return async(batch,get)=>{
      const t=performance.now();
@@ -156,7 +168,7 @@ export function restartCore(c,before,context,names){
    if(stats.objects){stats.hit=true;stats.reason='verified-restart-core';return;}
    if(pack&&stats.reason==='not-found')stats.reason='restore-rejected';
    try{
-    const candidate=capture(c,before,scope,plan,scheduled);
+    const candidate=capture(c,before,scope,shared,plan,scheduled);
     c.onRestartCore(candidate);
     stats.staged=true;
    }catch{stats.staged=false;}

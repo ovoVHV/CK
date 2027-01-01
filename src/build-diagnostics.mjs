@@ -19,7 +19,7 @@ export function formatBuildDiagnostics(r) {
  lines.push(`[V9] 实际任务：Discovery GCC=${count('DiscoveryGCC')}，Prototype GCC=${count('PrototypeGCC')}，Compile GCC=${count('CompileGCC')}，Link=${count('Linker')}，Image=${count('ImageGenerator')}`);
  if(r.counts?.DiscoveryCompileGCC)lines.push(`[V9] 编译总数包含发现期间编译=${count('DiscoveryCompileGCC')}；其中直接使用对象=${count('ObjectProducedDuringDiscovery')}；调度阶段编译=${count('SchedulerCompileGCC')}。这些是本次新编对象，不是缓存恢复。`);
  lines.push(`[V9] 对象沿用=${count('ObjectRetained')}，对象恢复=${count('ObjectRestored')}；相同源码快速路径=${r.noOpFastPath?.hit===true?'命中':'未命中'}`);
- if(r.restartCore?.hit)lines.push('[V9] 从本机缓存恢复了 '+r.restartCore.objects+' 个板卡核心对象；工程与库已重新检查，固件已重新链接。');
+ if(r.restartCore?.hit)lines.push('[V9] 从本机缓存恢复了 '+r.restartCore.objects+' 个板卡核心对象'+(r.restartCore.shared?'（跨工程复用）':'')+'；工程与库已重新检查，固件已重新链接。');
  else if(r.restartCore){
   const reason={'forced-clean':'已要求完整重编','inputs-changed':'工程、工具链或依赖已变化','not-found':'没有匹配的记录','invalid-snapshot':'缓存校验未通过'}[r.restartCore.reason];
   lines.push('[V9] 本次重新编译板卡核心：'+(reason??'编译参数或依赖校验未通过')+'。');
